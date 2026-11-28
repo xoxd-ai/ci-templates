@@ -163,9 +163,11 @@ cache-contract-selftest:
 manifest-validate-selftest:
     cd {{ root }} && bash scripts/manifest-schema-validate-selftest.sh
 
-# Scan current files for secrets.
+# Scan current files for secrets. Part of `just check`, so it prints the
+# count only: no --verbose, which shows a composite rule's Required field
+# unredacted (TIN-8953).
 secrets-scan-dir:
-    cd {{ root }} && gitleaks dir --config .gitleaks.toml --redact --verbose .
+    cd {{ root }} && gitleaks dir --config .gitleaks.toml --redact .
 
 # Prove the secrets-scan composite prints no finding: run its real gitleaks
 # and TruffleHog step scripts against random fake tokens and require no run of

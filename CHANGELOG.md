@@ -38,8 +38,11 @@ Versioning: [SemVer 2.0](https://semver.org/).
   there are findings and an error with the exit status when the scan fails.
   Findings still exit 1. A scan error now sets `findings_count` to 0 and
   keeps its own non-zero exit. The `TruffleHog scan` step counts its JSON
-  results on a pipe and drops stderr, because TruffleHog prints each
-  verified result with its raw value. Verified results still fail the step.
+  results on a pipe, because TruffleHog prints each verified result with its
+  raw value. Its stderr goes to a work file that is counted for error lines
+  and removed, so a source error shows as a warning. Verified results still
+  fail the step. The config notice and the summary no longer echo the config
+  path. `just secrets-scan-dir` drops `--verbose`.
   To read findings, run the scanners in a local checkout. The new
   `scripts/secrets-scan-redact-selftest.sh` (`just
   secrets-scan-redact-selftest`, part of `just check`) runs both real step

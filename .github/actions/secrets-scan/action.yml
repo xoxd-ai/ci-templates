@@ -76,19 +76,30 @@ runs:
         # TruffleHog prints each verified result with its raw value, and the
         # job log is readable by anyone with read access to the calling
         # repository. Its JSON results are counted on the pipe and never
-        # reach the log or a file, and its own log lines on stderr are
-        # dropped. Exit 183 is --fail reporting results. TIN-8953.
+        # reach the log or a file. Its own log lines go to a work file that is
+        # only counted for error lines and then removed, so a source error
+        # still shows as a warning. Exit 183 is --fail reporting results.
+        # TIN-8953.
+        work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/trufflehog.XXXXXX")"
         set +e
         tally="$(
           {
-            trufflehog --no-update git "file://${GITHUB_WORKSPACE:-$PWD}" ${{ inputs.trufflehog-args }} --fail --json 2>/dev/null
+            trufflehog --no-update git "file://${GITHUB_WORKSPACE:-$PWD}" ${{ inputs.trufflehog-args }} --fail --json 2>"$work/stderr.log"
             printf 'trufflehog_rc=%s\n' "$?"
           } | awk '/^[{]/ { n++ } /^trufflehog_rc=/ { rc = substr($0, 15) } END { printf "%d %s\n", n, rc }'
         )"
         set -e
+        errors="$(grep -c -E '(^|[[:space:]])error([[:space:]]|$)|"level":"error"' "$work/stderr.log" || true)"
+        rm -rf "$work"
         read -r results rc <<< "$tally"
         case "$rc" in
-          0) echo "TruffleHog: no results." ;;
+          0)
+            if [[ "${errors:-0}" -gt 0 ]]; then
+              echo "::warning::TruffleHog found no results but logged $errors error line(s), so the scan may be incomplete. Its log is withheld from this log; run it in a local checkout to read it."
+            else
+              echo "TruffleHog: no results."
+            fi
+            ;;
           183)
             echo "::error::TruffleHog reported ${results:-0} result(s). Their values are withheld from this log; run TruffleHog in a local checkout to read them."
             exit 1
@@ -145,8 +156,10 @@ runs:
           done
         fi
         echo "config=$cfg" >> "$GITHUB_OUTPUT"
+        # The path itself is not echoed: the log names only whether a
+        # repository config was selected (TIN-8953).
         if [ -n "$cfg" ]; then
-          echo "::notice::gitleaks using config $cfg"
+          echo "::notice::gitleaks using a repository config file"
         else
           echo "::notice::gitleaks running without explicit config"
         fi
@@ -166,7 +179,6 @@ runs:
         # findings; any other non-zero exit is a scan error.
         # scripts/secrets-scan-redact-selftest.sh runs this step against
         # planted fake tokens to prove it.
-        set +e
         work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gitleaks.XXXXXX")"
         template="$work/count.tmpl"
         report="$work/count.txt"
@@ -175,11 +187,12 @@ runs:
         if [ -n "${{ steps.cfg.outputs.config }}" ]; then
           ARGS+=(--config "${{ steps.cfg.outputs.config }}")
         fi
+        set +e
         gitleaks "${ARGS[@]}" >/dev/null 2>&1
         rc=$?
-        count="$(tr -dc '0-9' 2>/dev/null < "$report")"
-        rm -rf "$work"
         set -e
+        count="$(tr -dc '0-9' 2>/dev/null < "$report" || true)"
+        rm -rf "$work"
 
         case "$rc" in
           0)
@@ -187,8 +200,12 @@ runs:
             echo "gitleaks: no findings."
             ;;
           3)
-            count="${count:-0}"
-            echo "::warning::gitleaks reported $count finding(s). Their values are withheld from this log; run gitleaks in a local checkout to read them."
+            if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::warning::gitleaks reported $count finding(s). Their values are withheld from this log; run gitleaks in a local checkout to read them."
+            else
+              count=0
+              echo "::error::gitleaks reported findings, but their count could not be read. Run gitleaks in a local checkout to read them."
+            fi
             rc=1
             ;;
           *)
@@ -203,7 +220,7 @@ runs:
           echo ""
           echo "- gitleaks findings: **$count**"
           if [ -n "${{ steps.cfg.outputs.config }}" ]; then
-            echo "- config: \`${{ steps.cfg.outputs.config }}\`"
+            echo "- config: repository file"
           fi
         } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 

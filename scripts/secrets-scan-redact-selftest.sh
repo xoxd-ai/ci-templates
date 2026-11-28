@@ -189,12 +189,14 @@ run_step() {
   ) >"${scratch}/${label}.log" 2>&1 || rc=$?
   return "${rc}"
 }
+# no_token_in <file...>: true when no file holds a 6-character run of a
+# planted token. A missing or unreadable file counts as a failure.
 no_token_in() {
-  local f
+  local f rc
   for f in "$@"; do
-    if grep -F -q -f "${scratch}/windows.txt" "${f}"; then
-      return 1
-    fi
+    rc=0
+    grep -F -q -f "${scratch}/windows.txt" -- "${f}" || rc=$?
+    [[ ${rc} -eq 1 ]] || return 1
   done
   return 0
 }
@@ -225,6 +227,8 @@ rc=0
 run_step clean "${scratch}/clean" "${scratch}/rules.toml" || rc=$?
 check "$(verdict test "${rc}" -eq 0)" "a clean tree passes (exit ${rc})"
 check "$(verdict grep -q -x 'findings_count=0' "${scratch}/clean.out")" "a clean tree outputs findings_count=0"
+check "$(verdict no_token_in "${scratch}/clean.log" "${scratch}/clean.out" "${scratch}/clean.sum")" "a clean tree prints no run of a planted token"
+check "$(verdict empty_dir "${scratch}/clean.tmp")" "a clean tree leaves nothing in RUNNER_TEMP"
 
 # TruffleHog: a shim stands in for the scanner, since a verified result needs
 # a live credential. It prints a token in a JSON result on stdout and in a log
@@ -236,35 +240,53 @@ cat >"${scratch}/th-shim/trufflehog" <<'SHIM'
 token="$(head -n 1 "${SHIM_TOKENS}")"
 if [[ ${SHIM_RC} == 183 ]]; then printf '{"Raw":"%s"}\n' "${token}"; fi
 printf 'level=info found %s\n' "${token}" >&2
+if [[ -n ${SHIM_ERROR} ]]; then printf '2026-01-01T00:00:00Z\terror\tsource failed near %s\n' "${token}" >&2; fi
 exit "${SHIM_RC}"
 SHIM
 chmod 0755 "${scratch}/th-shim/trufflehog"
 # shellcheck disable=SC2016 # Ruby source and a literal Actions expression
 ruby -e 'print STDIN.read.gsub("${{ inputs.trufflehog-args }}", "--only-verified")' \
   <"${scratch}/trufflehog-step.sh" >"${scratch}/th.sh"
-# run_th <label> <shim status>: runs the real TruffleHog scan script.
+# run_th <label> <shim status> [error]: runs the real TruffleHog scan script
+# with its own log, step output, summary and RUNNER_TEMP. With "error", the
+# shim also logs an error line on stderr.
 run_th() {
-  local rc=0
+  local label="$1" rc=0
+  mkdir -p "${scratch}/${label}.tmp"
+  : >"${scratch}/${label}.out"
+  : >"${scratch}/${label}.sum"
   (
     cd "${tree}"
-    env PATH="${scratch}/th-shim:${PATH}" SHIM_RC="$2" SHIM_TOKENS="${scratch}/tokens.txt" \
-      GITHUB_WORKSPACE="${tree}" \
+    env PATH="${scratch}/th-shim:${PATH}" SHIM_RC="$2" SHIM_ERROR="${3:-}" \
+      SHIM_TOKENS="${scratch}/tokens.txt" GITHUB_WORKSPACE="${tree}" \
+      RUNNER_TEMP="${scratch}/${label}.tmp" GITHUB_OUTPUT="${scratch}/${label}.out" \
+      GITHUB_STEP_SUMMARY="${scratch}/${label}.sum" \
       bash --noprofile --norc -e -o pipefail "${scratch}/th.sh"
-  ) >"${scratch}/$1.log" 2>&1 || rc=$?
+  ) >"${scratch}/${label}.log" 2>&1 || rc=$?
   return "${rc}"
+}
+th_clean() {
+  no_token_in "${scratch}/$1.log" "${scratch}/$1.out" "${scratch}/$1.sum" && empty_dir "${scratch}/$1.tmp"
 }
 rc=0
 run_th th-found 183 || rc=$?
 check "$(verdict test "${rc}" -eq 1)" "TruffleHog results fail the step (exit ${rc})"
 check "$(verdict grep -q 'reported 1 result' "${scratch}/th-found.log")" "TruffleHog step reports the result count"
-check "$(verdict no_token_in "${scratch}/th-found.log")" "TruffleHog step prints no run of a planted token"
+check "$(verdict th_clean th-found)" "TruffleHog results leave no run of a token and nothing in RUNNER_TEMP"
 rc=0
-run_th th-clean 0 || rc=$?
+run_th th-none 0 || rc=$?
 check "$(verdict test "${rc}" -eq 0)" "TruffleHog with no results passes (exit ${rc})"
+check "$(verdict grep -q 'TruffleHog: no results' "${scratch}/th-none.log")" "TruffleHog with no results says so"
+check "$(verdict th_clean th-none)" "TruffleHog with no results leaves no run of a token and nothing in RUNNER_TEMP"
+rc=0
+run_th th-partial 0 error || rc=$?
+check "$(verdict test "${rc}" -eq 0)" "TruffleHog with logged errors keeps exit 0 (exit ${rc})"
+check "$(verdict grep -q '::warning::TruffleHog found no results but logged 1 error line' "${scratch}/th-partial.log")" "TruffleHog with logged errors warns that the scan may be incomplete"
+check "$(verdict th_clean th-partial)" "TruffleHog with logged errors leaves no run of a token and nothing in RUNNER_TEMP"
 rc=0
 run_th th-error 2 || rc=$?
 check "$(verdict test "${rc}" -eq 2)" "a TruffleHog error keeps its exit status (exit ${rc})"
-check "$(verdict no_token_in "${scratch}/th-error.log")" "a TruffleHog error prints no run of a planted token"
+check "$(verdict th_clean th-error)" "a TruffleHog error leaves no run of a token and nothing in RUNNER_TEMP"
 # Control: the step's old command line prints the shim's token.
 (cd "${tree}" && env PATH="${scratch}/th-shim:${PATH}" SHIM_RC=183 SHIM_TOKENS="${scratch}/tokens.txt" \
   trufflehog --no-update git "file://${tree}" --only-verified --fail) >"${scratch}/th-control.log" 2>&1 || true
