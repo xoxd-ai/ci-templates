@@ -194,12 +194,12 @@ mkdir -p "${scratch}/shim"
 printf '#!/usr/bin/env bash\nexec %q "$@" --no-git\n' "${real_gitleaks}" >"${scratch}/shim/gitleaks"
 chmod 0755 "${scratch}/shim/gitleaks"
 
-# run_step <label> <dir> <config>: runs the real Run gitleaks script in <dir>
-# with SECRETS_SCAN_CONFIG set to <config>, the way a runner does
-# (bash -e -o pipefail). Writes <label>.log, <label>.out and <label>.sum, and
-# uses <label>.tmp as RUNNER_TEMP. Returns the step's exit code.
+# run_step <label> <dir> <config> [extra_paths]: runs the real Run gitleaks
+# script in <dir> with the gitleaks-config and extra_paths inputs set, the way
+# a runner does (bash -e -o pipefail). Writes <label>.log, <label>.out and
+# <label>.sum, and uses <label>.tmp as RUNNER_TEMP. Returns the exit code.
 run_step() {
-  local label="$1" dir="$2" config="$3" rc=0
+  local label="$1" dir="$2" config="$3" extra="${4:-}" rc=0
   mkdir -p "${scratch}/${label}.tmp"
   : >"${scratch}/${label}.out"
   : >"${scratch}/${label}.sum"
@@ -207,7 +207,7 @@ run_step() {
     cd "${dir}"
     env PATH="${scratch}/shim:${PATH}" RUNNER_TEMP="${scratch}/${label}.tmp" \
       GITHUB_OUTPUT="${scratch}/${label}.out" GITHUB_STEP_SUMMARY="${scratch}/${label}.sum" \
-      SECRETS_SCAN_CONFIG="${config}" \
+      SECRETS_SCAN_CONFIG_INPUT="${config}" SECRETS_SCAN_EXTRA_PATHS="${extra}" \
       bash --noprofile --norc -e -o pipefail "${scratch}/gitleaks-step.sh"
   ) >"${scratch}/${label}.log" 2>&1 || rc=$?
   return "${rc}"
@@ -224,6 +224,12 @@ no_token_in() {
   return 0
 }
 empty_dir() { [[ -z "$(ls -A "$1")" ]]; }
+# step_clean <label>: no run of a token in the run's log, output and summary,
+# and nothing left in its RUNNER_TEMP.
+step_clean() {
+  no_token_in "${scratch}/$1.log" "${scratch}/$1.out" "${scratch}/$1.sum" && empty_dir "${scratch}/$1.tmp"
+}
+count_of() { sed -n 's/^findings_count=//p' "${scratch}/$1.out"; }
 
 # Findings: exit 1, count 3, nothing printed or left behind.
 rc=0
@@ -249,15 +255,31 @@ check "$(verdict empty_dir "${scratch}/broken.tmp")" "a scan error leaves nothin
 # when no repository config resolves.
 rc=0
 GITLEAKS_CONFIG="${scratch}/rules.toml" run_step native "${tree}" "" || rc=$?
-got_native="$(sed -n 's/^findings_count=//p' "${scratch}/native.out")"
-check "$(verdict test "${got_native}" = 4)" "a caller's GITLEAKS_CONFIG applies when no config resolves (got ${got_native:-none})"
+check "$(verdict test "${rc}" -eq 1)" "with a caller GITLEAKS_CONFIG the step exits 1 (got ${rc})"
+check "$(verdict test "$(count_of native)" = 4)" "a caller's GITLEAKS_CONFIG applies when no config resolves (got $(count_of native))"
+check "$(verdict step_clean native)" "with a caller GITLEAKS_CONFIG nothing prints and nothing is left"
+
+# A config found through a wildcard in extra_paths applies, and the matched
+# directory name, which holds a token, never prints.
+tree_glob="${scratch}/tree-glob"
+mkdir -p "${tree_glob}"
+cp "${tree}/settings.txt" "${tree}/.gitleaksignore" "${tree_glob}/"
+glob_dir="${tree_glob}/cfg_$(head -n 1 "${scratch}/tokens.txt")"
+mkdir -p "${glob_dir}"
+cp "${scratch}/rules.toml" "${glob_dir}/.gitleaks.toml"
+unset glob_dir
+rc=0
+run_step glob "${tree_glob}" .gitleaks.toml 'missing cfg_*' || rc=$?
+check "$(verdict test "${rc}" -eq 1)" "with a wildcard config the step exits 1 (got ${rc})"
+check "$(verdict test "$(count_of glob)" = 4)" "a config found through a wildcard applies (got $(count_of glob))"
+check "$(verdict step_clean glob)" "with a wildcard config nothing prints and nothing is left"
 
 # A config path holding shell substitution text is data, not code.
 rc=0
 # shellcheck disable=SC2016 # literal substitution text under test
-run_step subst "${tree}" '$(cat settings.txt >&2).toml' || rc=$?
-check "$(verdict test "${rc}" -ne 0)" "a config path with substitution text fails as a missing file (exit ${rc})"
-check "$(verdict no_token_in "${scratch}/subst.log" "${scratch}/subst.out" "${scratch}/subst.sum")" "a config path with substitution text prints no run of a planted token"
+run_step subst "${tree}" '$(cat settings.txt >&2).toml' '$(cat settings.txt >&2)' || rc=$?
+check "$(verdict test "${rc}" -eq 1)" "config inputs with substitution text are not run (exit ${rc}, default rules)"
+check "$(verdict step_clean subst)" "config inputs with substitution text print nothing and leave nothing"
 
 # Clean tree: exit 0, count 0.
 rc=0
@@ -278,6 +300,10 @@ cat >"${scratch}/th-shim/trufflehog" <<'SHIM'
 # SHIM_LAX lets the control run use the old command line.
 args=" $* "
 if [[ -z ${SHIM_LAX:-} && (${args} != *" --fail "* || ${args} != *" --json "*) ]]; then exit 99; fi
+# TruffleHog refuses a repeated flag, so the shim does too, with 98.
+json=0
+for word in "$@"; do [[ ${word} == --json ]] && json=$((json + 1)); done
+if [[ ${json} -gt 1 ]]; then exit 98; fi
 token="$(head -n 1 "${SHIM_TOKENS}")"
 if [[ ${SHIM_RC} == 183 ]]; then printf '{"Raw":"%s"}\n' "${token}"; fi
 printf 'level=info found %s\n' "${token}" >&2
@@ -286,15 +312,17 @@ if [[ -n ${SHIM_PARTIAL:-} ]]; then printf '{"Raw":"%s' "${token}"; fi
 exit "${SHIM_RC}"
 SHIM
 chmod 0755 "${scratch}/th-shim/trufflehog"
-# shellcheck disable=SC2016 # Ruby source and a literal Actions expression
-ruby -e 'print STDIN.read.gsub("${{ inputs.trufflehog-args }}", "--only-verified")' \
-  <"${scratch}/trufflehog-step.sh" >"${scratch}/th.sh"
-# run_th <label> <shim status> [error] [partial]: runs the real TruffleHog
-# scan script with its own log, step output, summary and RUNNER_TEMP. With
-# "error", the shim also logs an error line on stderr. With "partial", it
-# ends stdout in the middle of a JSON line, as a killed scanner would.
+# run_th <label> <shim status> [error] [partial] [args]: runs the real
+# TruffleHog scan script with its own log, step output, summary and
+# RUNNER_TEMP, and with trufflehog-args set to [args] (default
+# --only-verified) both in the script text and in env, as a runner does.
+# With "error", the shim also logs an error line on stderr. With "partial",
+# it ends stdout in the middle of a JSON line, as a killed scanner would.
 run_th() {
-  local label="$1" rc=0
+  local label="$1" th_args="${5:---only-verified}" rc=0
+  # shellcheck disable=SC2016 # Ruby source and a literal Actions expression
+  ruby -e 'print STDIN.read.gsub("${{ inputs.trufflehog-args }}", ARGV[0])' -- "${th_args}" \
+    <"${scratch}/trufflehog-step.sh" >"${scratch}/${label}.sh"
   mkdir -p "${scratch}/${label}.tmp"
   : >"${scratch}/${label}.out"
   : >"${scratch}/${label}.sum"
@@ -303,8 +331,8 @@ run_th() {
     env PATH="${scratch}/th-shim:${PATH}" SHIM_RC="$2" SHIM_ERROR="${3:-}" SHIM_PARTIAL="${4:-}" \
       SHIM_TOKENS="${scratch}/tokens.txt" GITHUB_WORKSPACE="${tree}" \
       RUNNER_TEMP="${scratch}/${label}.tmp" GITHUB_OUTPUT="${scratch}/${label}.out" \
-      GITHUB_STEP_SUMMARY="${scratch}/${label}.sum" \
-      bash --noprofile --norc -e -o pipefail "${scratch}/th.sh"
+      GITHUB_STEP_SUMMARY="${scratch}/${label}.sum" TRUFFLEHOG_ARGS_INPUT="${th_args}" \
+      bash --noprofile --norc -e -o pipefail "${scratch}/${label}.sh"
   ) >"${scratch}/${label}.log" 2>&1 || rc=$?
   return "${rc}"
 }
@@ -334,9 +362,13 @@ rc=0
 run_th th-killed 137 "" partial || rc=$?
 check "$(verdict test "${rc}" -eq 137)" "a TruffleHog killed mid-line keeps its exit status (exit ${rc})"
 check "$(verdict th_clean th-killed)" "a TruffleHog killed mid-line leaves no run of a token and nothing in RUNNER_TEMP"
+rc=0
+run_th th-json 183 "" "" "--only-verified --json" || rc=$?
+check "$(verdict test "${rc}" -eq 1)" "caller args that already hold --json get no second one (exit ${rc})"
+check "$(verdict th_clean th-json)" "caller args with --json leave no run of a token and nothing in RUNNER_TEMP"
 
-# Resolver: extra_paths is taken literally. A wildcard must not pick up a
-# directory whose name holds a token, and a literal directory still resolves.
+# Resolver: it reports only whether a config exists, so a wildcard that
+# matches a directory named with a token prints nothing.
 work_tree="${scratch}/resolve-tree"
 mkdir -p "${work_tree}/cfgdir"
 : >"${work_tree}/cfgdir/.gitleaks.toml"
@@ -351,12 +383,13 @@ run_resolve() {
   : >"${scratch}/$1.sum"
   (
     cd "${work_tree}"
-    env GITLEAKS_CONFIG_INPUT=.gitleaks.toml EXTRA_PATHS_INPUT="$2" \
+    env SECRETS_SCAN_CONFIG_INPUT=.gitleaks.toml SECRETS_SCAN_EXTRA_PATHS="$2" \
       GITHUB_OUTPUT="${scratch}/$1.out" GITHUB_STEP_SUMMARY="${scratch}/$1.sum" \
       bash --noprofile --norc -e -o pipefail "${scratch}/resolve-step.sh"
   ) >"${scratch}/$1.log" 2>&1 || rc=$?
   return "${rc}"
 }
+resolve_clean() { no_token_in "${scratch}/$1.log" "${scratch}/$1.out" "${scratch}/$1.sum"; }
 # shellcheck disable=SC2016 # a literal Actions expression marker
 if grep -q -F '${{' "${scratch}/resolve-step.sh"; then
   check false "Resolve gitleaks config reads its inputs from env, not from expressions"
@@ -364,18 +397,17 @@ else
   check true "Resolve gitleaks config reads its inputs from env, not from expressions"
 fi
 rc=0
-run_resolve resolve-glob '*' || rc=$?
-check "$(verdict test "${rc}" -eq 0)" "resolver with a wildcard exits 0 (exit ${rc})"
-check "$(verdict test "$(cat "${scratch}/resolve-glob.out")" = 'config=')" "resolver takes a wildcard literally and outputs only an empty config"
-check "$(verdict no_token_in "${scratch}/resolve-glob.log" "${scratch}/resolve-glob.out" "${scratch}/resolve-glob.sum")" "resolver with a wildcard prints no run of a planted token"
-rc=0
-run_resolve resolve-literal 'missing cfgdir' || rc=$?
-check "$(verdict test "${rc}" -eq 0)" "resolver with a literal path exits 0 (exit ${rc})"
-check "$(verdict test "$(cat "${scratch}/resolve-literal.out")" = 'config=cfgdir/.gitleaks.toml')" "resolver outputs only the config under a literal extra path"
-check "$(verdict no_token_in "${scratch}/resolve-literal.log" "${scratch}/resolve-literal.out" "${scratch}/resolve-literal.sum")" "resolver with a literal path prints no run of a planted token"
+run_resolve resolve-glob 'dir_*' || rc=$?
+check "$(verdict test "${rc}" -eq 0 -a "$(cat "${scratch}/resolve-glob.out")" = 'found=true')" "resolver outputs only found=true for a wildcard match (exit ${rc})"
+check "$(verdict resolve_clean resolve-glob)" "resolver with a wildcard prints no run of a planted token"
 rc=0
 run_resolve resolve-lines $'missing\ncfgdir\n' || rc=$?
-check "$(verdict test "$(cat "${scratch}/resolve-lines.out")" = 'config=cfgdir/.gitleaks.toml')" "resolver finds a config on the second line of a multi-line extra_paths (exit ${rc})"
+check "$(verdict test "${rc}" -eq 0 -a "$(cat "${scratch}/resolve-lines.out")" = 'found=true')" "resolver finds a config on the second line of extra_paths (exit ${rc})"
+check "$(verdict resolve_clean resolve-lines)" "resolver with a multi-line input prints no run of a planted token"
+rc=0
+run_resolve resolve-none 'missing' || rc=$?
+check "$(verdict test "${rc}" -eq 0 -a "$(cat "${scratch}/resolve-none.out")" = 'found=false')" "resolver outputs found=false when no config exists (exit ${rc})"
+
 # Control: the step's old command line prints the shim's token.
 (cd "${tree}" && env PATH="${scratch}/th-shim:${PATH}" SHIM_RC=183 SHIM_LAX=1 SHIM_TOKENS="${scratch}/tokens.txt" \
   trufflehog --no-update git "file://${tree}" --only-verified --fail) >"${scratch}/th-control.log" 2>&1 || true

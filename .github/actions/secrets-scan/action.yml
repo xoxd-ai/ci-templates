@@ -72,6 +72,8 @@ runs:
 
     - name: TruffleHog scan
       shell: bash
+      env:
+        TRUFFLEHOG_ARGS_INPUT: ${{ inputs.trufflehog-args }}
       run: |
         # TruffleHog prints each verified result with its raw value, and the
         # job log is readable by anyone with read access to the calling
@@ -81,11 +83,17 @@ runs:
         # still shows as a warning. The status and error-count lines start
         # with a newline, so a scanner killed mid-line cannot hide them, and
         # a missing status fails the step. Exit 183 is --fail reporting
-        # results. TIN-8953.
+        # results. --json is added only when the caller's args lack it,
+        # because TruffleHog refuses a repeated flag. TIN-8953.
+        json_flag="--json"
+        read -r -d '' -a th_words <<< "$TRUFFLEHOG_ARGS_INPUT" || true
+        for word in "${th_words[@]}"; do
+          case "$word" in --json | -j | --json=*) json_flag="" ;; esac
+        done
         set +e
         tally="$(
           {
-            trufflehog --no-update git "file://${GITHUB_WORKSPACE:-$PWD}" ${{ inputs.trufflehog-args }} --fail --json \
+            trufflehog --no-update git "file://${GITHUB_WORKSPACE:-$PWD}" ${{ inputs.trufflehog-args }} --fail $json_flag \
               2> >(awk '/(^|[[:space:]])error([[:space:]]|$)|"level":"error"/ { e++ } END { printf "\ntrufflehog_errors=%d\n", e }')
             printf '\ntrufflehog_rc=%s\n' "$?"
           } | awk '/^[{]/ { n++ } /^trufflehog_rc=[0-9]+$/ { rc = substr($0, 15) } /^trufflehog_errors=[0-9]+$/ { e = substr($0, 19) } END { printf "%d %s %d\n", n, (rc == "" ? "missing" : rc), e }'
@@ -143,28 +151,27 @@ runs:
       id: cfg
       shell: bash
       env:
-        GITLEAKS_CONFIG_INPUT: ${{ inputs.gitleaks-config }}
-        EXTRA_PATHS_INPUT: ${{ inputs.extra_paths }}
+        SECRETS_SCAN_CONFIG_INPUT: ${{ inputs.gitleaks-config }}
+        SECRETS_SCAN_EXTRA_PATHS: ${{ inputs.extra_paths }}
       run: |
         set -euo pipefail
-        cfg=""
-        # Honor explicit config first. extra_paths is split on any
-        # whitespace, newlines included, and taken literally, with no wildcard expansion, so the resolved
-        # path is always text the caller wrote plus a fixed file name. The
-        # path itself is not echoed: the log names only whether a repository
-        # config was selected (TIN-8953).
-        if [ -f "$GITLEAKS_CONFIG_INPUT" ]; then
-          cfg="$GITLEAKS_CONFIG_INPUT"
+        # Reports only whether a config file exists. Run gitleaks resolves
+        # the path itself the same way, so a directory name matched by a
+        # wildcard in extra_paths never reaches a step output or the log
+        # (TIN-8953). Explicit config first, then extra_paths split on
+        # whitespace with wildcards expanded, as before.
+        found=false
+        if [ -f "$SECRETS_SCAN_CONFIG_INPUT" ]; then
+          found=true
         else
-          read -r -d '' -a extra_paths <<< "$EXTRA_PATHS_INPUT" || true
-          for p in "${extra_paths[@]}"; do
+          for p in $SECRETS_SCAN_EXTRA_PATHS; do
             for candidate in "$p/.gitleaks.toml" "$p/gitleaks.toml"; do
-              if [ -f "$candidate" ]; then cfg="$candidate"; break 2; fi
+              if [ -f "$candidate" ]; then found=true; break 2; fi
             done
           done
         fi
-        echo "config=$cfg" >> "$GITHUB_OUTPUT"
-        if [ -n "$cfg" ]; then
+        echo "found=$found" >> "$GITHUB_OUTPUT"
+        if [ "$found" = true ]; then
           echo "::notice::gitleaks using a repository config file"
         else
           echo "::notice::gitleaks running without explicit config"
@@ -174,7 +181,8 @@ runs:
       id: gitleaks
       shell: bash
       env:
-        SECRETS_SCAN_CONFIG: ${{ steps.cfg.outputs.config }}
+        SECRETS_SCAN_CONFIG_INPUT: ${{ inputs.gitleaks-config }}
+        SECRETS_SCAN_EXTRA_PATHS: ${{ inputs.extra_paths }}
       run: |
         # No finding value may reach the job log, a step output, the summary
         # or a file left on the runner: anyone with read access to the
@@ -186,19 +194,31 @@ runs:
         # unredacted. --redact stays as a second guard. Exit 3 means
         # findings; any other non-zero exit is a scan error.
         # scripts/secrets-scan-redact-selftest.sh runs this step against
-        # planted fake tokens to prove it. The config path arrives through
-        # env, never as script text, so a path is never run as shell code.
-        # Its name is not GITLEAKS_CONFIG, which gitleaks reads natively, so
-        # a caller's own GITLEAKS_CONFIG still applies when none resolves.
+        # planted fake tokens to prove it. The config inputs arrive through
+        # env, never as script text, and the path is resolved here, as in
+        # Resolve gitleaks config, so it is never run as shell code and never
+        # leaves this shell. The names avoid GITLEAKS_CONFIG, which gitleaks
+        # reads natively, so a caller's own GITLEAKS_CONFIG still applies
+        # when no config resolves.
         work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gitleaks.XXXXXX")"
         trap 'rm -rf "$work"' EXIT
         trap 'exit 143' TERM INT HUP
         template="$work/count.tmpl"
         report="$work/count.txt"
         printf '%s\n' '{{ len . }}' > "$template"
+        cfg=""
+        if [ -f "$SECRETS_SCAN_CONFIG_INPUT" ]; then
+          cfg="$SECRETS_SCAN_CONFIG_INPUT"
+        else
+          for p in $SECRETS_SCAN_EXTRA_PATHS; do
+            for candidate in "$p/.gitleaks.toml" "$p/gitleaks.toml"; do
+              if [ -f "$candidate" ]; then cfg="$candidate"; break 2; fi
+            done
+          done
+        fi
         ARGS=(detect --source . --redact --report-format template --report-template "$template" --report-path "$report" --exit-code 3)
-        if [ -n "$SECRETS_SCAN_CONFIG" ]; then
-          ARGS+=(--config "$SECRETS_SCAN_CONFIG")
+        if [ -n "$cfg" ]; then
+          ARGS+=(--config "$cfg")
         fi
         set +e
         gitleaks "${ARGS[@]}" >/dev/null 2>&1
@@ -232,7 +252,7 @@ runs:
           echo "## Secrets scan"
           echo ""
           echo "- gitleaks findings: **$count**"
-          if [ -n "$SECRETS_SCAN_CONFIG" ]; then
+          if [ -n "$cfg" ]; then
             echo "- config: repository file"
           fi
         } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

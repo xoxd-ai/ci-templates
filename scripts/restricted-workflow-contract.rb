@@ -27,14 +27,15 @@ LEGACY_FLOATING_MAJOR = "v3"
 CHECKOUT_SHA = "d23441a48e516b6c34aea4fa41551a30e30af803"
 DETERMINATE_NIX_SHA = "61cbfe2efc2d4e7a8a6d56967c3c1058e846c858"
 # Re-recorded for TIN-8953: no finding value reaches the job log, a step
-# output, the summary or a file left on the runner. TruffleHog scan counts its
-# JSON results on a pipe and counts error lines of its stderr as they stream.
-# Resolve gitleaks config reads its inputs from env, takes extra_paths
-# literally and no longer echoes the path. Run gitleaks reads the path from
-# env, passes --redact, writes only a count through a template report, drops
-# the scanner's own output and removes its work directory. The install steps
-# and the step list are unchanged. Previously 82d33165… (TIN-3900, gitleaks 8.30.1).
-EXPECTED_SCANNER_DOCUMENT_SHA256 = "8dc689385227ccba066252fa91b97784d3dc7674bb5171072300aeb5ba07a9a4"
+# output, the summary or a file left on the runner. TruffleHog scan reads its
+# args from env to avoid a repeated --json, counts its JSON results on a pipe
+# and counts error lines of its stderr as they stream. Resolve gitleaks
+# config reads its inputs from env and outputs only whether a config exists.
+# Run gitleaks resolves the path itself from env, passes --redact, writes
+# only a count through a template report, drops the scanner's own output and
+# removes its work directory. The install steps and the step list are
+# unchanged. Previously 82d33165… (TIN-3900, gitleaks 8.30.1).
+EXPECTED_SCANNER_DOCUMENT_SHA256 = "b12139a5ae919cd5dec52014873558363b2450bfa5d465983425462c06e4a355"
 EXPECTED_SCANNER_STEP_NAMES = [
   "Install TruffleHog",
   "TruffleHog scan",
