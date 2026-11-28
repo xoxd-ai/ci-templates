@@ -5,7 +5,18 @@ Versioning: [SemVer 2.0](https://semver.org/).
 
 ## [Unreleased]
 
+## [5.2.1] — 2026-11-28
+
 ### Changed
+
+- **Release v5.2.1 repoints `spoke-ci.yml` and `spoke-ci-restricted.yml`
+  to `@v5.2.1` (TIN-8953).** Their internal action refs move from `@v5.1.1`
+  to `@v5.2.1`, so their `secrets-scan` job runs the composite that prints
+  no finding value and their `flywheel-bazel` steps run the bounded server.
+  `IMMUTABLE_RELEASE` in `restricted-workflow-contract.rb`, the restricted
+  `cache_backed` description and the legacy workflow digest follow. The
+  other workflows keep their exact pins, because their composites did not
+  change.
 
 - **TIN-5770 bounded Bazel client servers in `spoke-ci.yml`,
   `spoke-ci-restricted.yml`, `js-bazel-package.yml` and the `flywheel-bazel`

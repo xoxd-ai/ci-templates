@@ -16,7 +16,7 @@ require "yaml"
 ROOT = File.expand_path("..", __dir__)
 GROUP_EXPR = "${{ inputs.runner_group }}"
 TRUST_JOB = "trust-gate"
-IMMUTABLE_RELEASE = "v5.1.1"
+IMMUTABLE_RELEASE = "v5.2.1"
 # The floating major the LEGACY lanes track. The restricted variants pin exact
 # releases (that is their immutability contract); the legacy lanes deliberately
 # float, and the structural comparison below has to map one onto the other. This
@@ -131,7 +131,13 @@ SPECS = {
     # description cites R470/R472. Targets, configs and routing do not move.
     # The restricted variant carries the same edits, so the structural
     # compare is unaffected.
-    legacy_sha256: "0d97fb0851fff093fcd2f25ed2069d98431b3e6044814519043b994392263b0a",
+    # Re-recorded for the v5.2.1 release (TIN-8953). Previously 0d97fb08…
+    # (TIN-5770). The legacy workflow's 14 internal action refs move from
+    # `@v5.1.1` to `@v5.2.1`, so its secrets-scan job runs the composite that
+    # prints no finding value and its flywheel-bazel steps run the bounded
+    # server. No job, input, target or routing changes. The restricted variant
+    # moves its refs and IMMUTABLE_RELEASE the same way.
+    legacy_sha256: "60edf7ff4f852cbb02373d4b81747b6ace7367c319ce9c395f398d46e7a1a350",
     # Jobs present only in the legacy workflow, stripped from the legacy copy
     # before the structural compare. The restricted variant forbids status
     # functions such as `always()` downstream of its trust gate, so the
