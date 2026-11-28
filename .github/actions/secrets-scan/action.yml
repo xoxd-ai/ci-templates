@@ -149,28 +149,11 @@ runs:
       shell: bash
       run: |
         set +x
-        set -euo pipefail
-        # Reports only whether a config file exists. Run gitleaks resolves
-        # the path itself the same way, so a directory name matched by a
-        # wildcard in extra_paths never reaches a step output, and tracing is
-        # off, so it never reaches the log (TIN-8953). Explicit config first,
-        # then extra_paths, expanded as the caller wrote it.
-        found=false
-        if [ -f "${{ inputs.gitleaks-config }}" ]; then
-          found=true
-        else
-          for p in ${{ inputs.extra_paths }}; do
-            for candidate in "$p/.gitleaks.toml" "$p/gitleaks.toml"; do
-              if [ -f "$candidate" ]; then found=true; break 2; fi
-            done
-          done
-        fi
-        echo "found=$found" >> "$GITHUB_OUTPUT"
-        if [ "$found" = true ]; then
-          echo "::notice::gitleaks using a repository config file"
-        else
-          echo "::notice::gitleaks running without explicit config"
-        fi
+        # Run gitleaks resolves the config itself and reports it, so the
+        # caller's gitleaks-config and extra_paths expand once and a matched
+        # directory name never leaves that step's shell (TIN-8953). This
+        # step stays so the reviewed step list does not change.
+        echo "gitleaks config is resolved in the Run gitleaks step."
 
     - name: Run gitleaks
       id: gitleaks
@@ -187,23 +170,27 @@ runs:
         # unredacted. --redact stays as a second guard. Exit 3 means
         # findings; any other non-zero exit is a scan error.
         # scripts/secrets-scan-redact-selftest.sh runs this step against
-        # planted fake tokens to prove it. The config path is resolved here,
-        # as in Resolve gitleaks config, and held only in $cfg: a matched
-        # directory name is never put back into script text, an output or,
-        # with tracing off, the log. A caller's own GITLEAKS_CONFIG, which
-        # gitleaks reads natively, still applies when no config resolves.
+        # planted fake tokens to prove it. The config path is resolved here
+        # and held only in $cfg: a matched directory name is never put back
+        # into script text, an output or, with tracing off, the log. A
+        # caller's own GITLEAKS_CONFIG, which gitleaks reads natively, still
+        # applies when no config resolves.
         # Resolve first, before this step sets any variable of its own, so
-        # the caller's text expands against the same environment as in
-        # Resolve gitleaks config.
-        cfg=""
-        if [ -f "${{ inputs.gitleaks-config }}" ]; then
-          cfg="${{ inputs.gitleaks-config }}"
-        else
+        # the caller's text expands against the caller's environment, and
+        # expand each input once. Explicit config first, then extra_paths.
+        cfg="${{ inputs.gitleaks-config }}"
+        if [ ! -f "$cfg" ]; then
+          cfg=""
           for p in ${{ inputs.extra_paths }}; do
             for candidate in "$p/.gitleaks.toml" "$p/gitleaks.toml"; do
               if [ -f "$candidate" ]; then cfg="$candidate"; break 2; fi
             done
           done
+        fi
+        if [ -n "$cfg" ]; then
+          echo "::notice::gitleaks using a repository config file"
+        else
+          echo "::notice::gitleaks running without explicit config"
         fi
         work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gitleaks.XXXXXX")"
         trap 'rm -rf "$work"' EXIT

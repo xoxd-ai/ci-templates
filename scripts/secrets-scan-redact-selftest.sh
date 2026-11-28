@@ -300,6 +300,25 @@ TRACE=""
 check "$(verdict test "${rc}" -eq 1)" "with a wildcard config the step exits 1 (got ${rc})"
 check "$(verdict test "$(count_of glob)" = 4)" "a config found through a wildcard applies (got $(count_of glob))"
 check "$(verdict step_clean glob)" "with a wildcard config and inherited tracing nothing prints and nothing is left"
+check "$(verdict grep -q '::notice::gitleaks using a repository config file' "${scratch}/glob.log")" "with a wildcard config the step notes that a repository config is used"
+
+# Each caller input expands once: text with a side effect runs once.
+mkdir -p "${tree_glob}/rules"
+cp "${scratch}/rules.toml" "${tree_glob}/rules/.gitleaks.toml"
+: >"${scratch}/expansions"
+rc=0
+# shellcheck disable=SC2016 # literal caller text under test
+COUNT_FILE="${scratch}/expansions" run_step once "${tree_glob}" '$(printf c >>"$COUNT_FILE")missing.toml' '$(printf e >>"$COUNT_FILE"; echo rules)' || rc=$?
+check "$(verdict test "$(cat "${scratch}/expansions")" = ce)" "gitleaks-config and extra_paths each expand once ($(cat "${scratch}/expansions"))"
+check "$(verdict test "${rc}" -eq 1 -a "$(count_of once)" = 4)" "a config found through an expanded extra path applies (exit ${rc}, count $(count_of once))"
+
+# A quoted extra path with a space resolves as on main.
+mkdir -p "${tree_glob}/security configs"
+cp "${scratch}/rules.toml" "${tree_glob}/security configs/gitleaks.toml"
+rc=0
+run_step quoted "${tree_glob}" missing.toml 'missing "security configs"' || rc=$?
+check "$(verdict test "${rc}" -eq 1 -a "$(count_of quoted)" = 4)" "a quoted extra path with a space resolves (exit ${rc}, count $(count_of quoted))"
+check "$(verdict step_clean quoted)" "a quoted extra path prints nothing and leaves nothing"
 
 # The caller's config text expands before the step sets variables of its
 # own: a gitleaks-config of $work/.gitleaks.toml with work set by the caller
@@ -370,11 +389,12 @@ check "$(verdict empty_dir "${scratch}/clean.tmp")" "a clean tree leaves nothing
 mkdir -p "${scratch}/th-shim"
 cat >"${scratch}/th-shim/trufflehog" <<'SHIM'
 #!/usr/bin/env bash
-# A log line with the token comes first, before any argument check, so a
-# step that lets stderr reach the log fails the test whatever the shim
-# does next.
+# A token on stderr and on stdout comes first, before any argument check,
+# so a step that lets either stream reach the log fails the test whatever
+# the shim does next.
 token="$(head -n 1 "${SHIM_TOKENS}")"
 printf 'level=info found %s\n' "${token}" >&2
+printf 'Raw result: %s\n' "${token}"
 # A --max-depth other than 2 means the args expanded twice: 97.
 prev=""
 for word in "$@"; do
@@ -466,43 +486,13 @@ run_th th-newline 183 error "" $'--only-verified\n' || rc=$?
 check "$(verdict test "${rc}" -ne 0)" "trufflehog-args with a trailing newline fails the step (exit ${rc})"
 check "$(verdict th_clean th-newline)" "trufflehog-args with a trailing newline prints nothing and leaves nothing"
 
-# Resolver: it reports only whether a config exists, so a wildcard that
-# matches a directory named with a token prints nothing.
-work_tree="${scratch}/resolve-tree"
-mkdir -p "${work_tree}/cfgdir"
-: >"${work_tree}/cfgdir/.gitleaks.toml"
-token_dir="${work_tree}/dir_$(head -n 1 "${scratch}/tokens.txt")"
-mkdir -p "${token_dir}"
-: >"${token_dir}/.gitleaks.toml"
-unset token_dir
-# run_resolve <label> <extra_paths>: runs the real resolver script.
-run_resolve() {
-  local rc=0
-  render "${scratch}/resolve-step.sh" "${scratch}/$1.sh" .gitleaks.toml "$2" ""
-  : >"${scratch}/$1.out"
-  : >"${scratch}/$1.sum"
-  (
-    cd "${work_tree}"
-    env GITHUB_OUTPUT="${scratch}/$1.out" GITHUB_STEP_SUMMARY="${scratch}/$1.sum" "$(trace_env)" \
-      bash --noprofile --norc -e -o pipefail "${scratch}/$1.sh"
-  ) >"${scratch}/$1.log" 2>&1 || rc=$?
-  return "${rc}"
-}
-resolve_clean() { no_token_in "${scratch}/$1.log" "${scratch}/$1.out" "${scratch}/$1.sum"; }
-rc=0
-TRACE=1
-run_resolve resolve-glob 'dir_*' || rc=$?
-TRACE=""
-check "$(verdict test "${rc}" -eq 0 -a "$(cat "${scratch}/resolve-glob.out")" = 'found=true')" "resolver outputs only found=true for a wildcard match (exit ${rc})"
-check "$(verdict resolve_clean resolve-glob)" "resolver with a wildcard and inherited tracing prints no run of a planted token"
-mkdir -p "${work_tree}/security configs"
-: >"${work_tree}/security configs/gitleaks.toml"
-rc=0
-run_resolve resolve-quoted 'missing "security configs"' || rc=$?
-check "$(verdict test "${rc}" -eq 0 -a "$(cat "${scratch}/resolve-quoted.out")" = 'found=true')" "resolver honors a quoted extra path with a space (exit ${rc})"
-rc=0
-run_resolve resolve-none 'missing' || rc=$?
-check "$(verdict test "${rc}" -eq 0 -a "$(cat "${scratch}/resolve-none.out")" = 'found=false')" "resolver outputs found=false when no config exists (exit ${rc})"
+# Resolve gitleaks config no longer expands the caller's inputs: Run
+# gitleaks does, once.
+if grep -q -F 'inputs.' "${scratch}/resolve-step.sh"; then
+  check false "Resolve gitleaks config expands no caller input"
+else
+  check true "Resolve gitleaks config expands no caller input"
+fi
 
 # Control: the step's old command line prints the shim's token.
 (cd "${tree}" && env PATH="${scratch}/th-shim:${PATH}" SHIM_RC=183 SHIM_TOKENS="${scratch}/tokens.txt" \

@@ -43,14 +43,14 @@ Versioning: [SemVer 2.0](https://semver.org/).
   and reads results from the `--fail` exit code. Its stderr is counted for
   error lines as it streams and is not kept, so a source error shows as a
   warning. Verified results still fail the step. The config notice and the summary no longer echo the config
-  path. `Resolve gitleaks config` outputs only `found=true` or
-  `found=false`, and `Run gitleaks` resolves the path itself, so a directory
-  name matched by a wildcard in `extra_paths` never reaches a step output
-  and is never put back into script text. `extra_paths` and
-  `gitleaks-config` expand exactly as before. Each scan step turns tracing
-  off first, so inherited `xtrace` prints no expanded path. A caller's own
-  `GITLEAKS_CONFIG` still applies when no config resolves. The `config`
-  output of that step is gone. It was internal to the composite.
+  path. `Run gitleaks` resolves the config itself and notes whether one was
+  found, expanding `gitleaks-config` and `extra_paths` once and in the
+  caller's environment, so a directory name matched by a wildcard never
+  reaches a step output or script text. `Resolve gitleaks config` now only
+  prints a note and its `config` output is gone. It was internal to the
+  composite. Each scan step turns tracing off first, so inherited `xtrace`
+  prints no expanded path. A caller's own `GITLEAKS_CONFIG` still applies
+  when no config resolves.
   To read findings, run the scanners in a local checkout. The new
   `scripts/secrets-scan-redact-selftest.sh` (`just
   secrets-scan-redact-selftest`, part of `just check`) runs both real step
