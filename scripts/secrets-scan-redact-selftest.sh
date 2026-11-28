@@ -113,7 +113,7 @@ args_lines="$(active "${scratch}/gitleaks-step.sh" | grep -c -E '^[[:space:]]*AR
 args_redact="$(active "${scratch}/gitleaks-step.sh" | grep -E '^[[:space:]]*ARGS=\(' | grep -c -E '[[:space:]]--redact(=100)?[[:space:]]' || true)"
 calls="$(active "${scratch}/gitleaks-step.sh" | grep -c -E '(^|[;&|(])[[:space:]]*gitleaks[[:space:]]' || true)"
 # shellcheck disable=SC2016 # the literal text of the call
-dropped="$(active "${scratch}/gitleaks-step.sh" | grep -c -F 'gitleaks "${ARGS[@]}" >/dev/null 2>&1' || true)"
+dropped="$(active "${scratch}/gitleaks-step.sh" | grep -c -E '^[[:space:]]*gitleaks "\$\{ARGS\[@\]\}" 2> >\(awk .*\) >/dev/null$' || true)"
 check "$(verdict test "${args_lines}" -eq 1 -a "${args_redact}" -eq 1)" "Run gitleaks has one ARGS line, with --redact at 100 percent"
 check "$(verdict test "${calls}" -eq 1 -a "${dropped}" -eq 1)" "Run gitleaks calls gitleaks once and drops its stdout and stderr"
 if grep -q -F 'steps.' "${scratch}/gitleaks-step.sh"; then
@@ -230,7 +230,7 @@ run_step() {
   : >"${scratch}/${label}.sum"
   (
     cd "${dir}"
-    env PATH="${scratch}/shim:${PATH}" RUNNER_TEMP="${scratch}/${label}.tmp" \
+    env PATH="${GL_SHIM:-${scratch}/shim}:${PATH}" RUNNER_TEMP="${scratch}/${label}.tmp" \
       GITHUB_OUTPUT="${scratch}/${label}.out" GITHUB_STEP_SUMMARY="${scratch}/${label}.sum" \
       "$(trace_env)" \
       bash --noprofile --norc -e -o pipefail "${scratch}/${label}.sh"
@@ -264,7 +264,7 @@ check "$(verdict test "${rc}" -eq 1)" "step exits 1 on the planted findings (got
 # ignore file itself holds, which a working-tree scan reads as a file.
 got="$(sed -n 's/^findings_count=//p' "${scratch}/leaks.out")"
 check "$(verdict test "${got}" = 4)" "step outputs findings_count=4 (got ${got:-none})"
-check "$(verdict grep -q 'withheld' "${scratch}/leaks.log")" "step log says the values are withheld"
+check "$(verdict grep -q '::warning::gitleaks reported 4 finding(s). Their values are withheld' "${scratch}/leaks.log")" "step warns with the count and says the values are withheld"
 check "$(verdict no_token_in "${scratch}/leaks.log" "${scratch}/leaks.out" "${scratch}/leaks.sum")" "log, outputs and summary hold no run of a planted token"
 check "$(verdict empty_dir "${scratch}/leaks.tmp")" "step leaves nothing in RUNNER_TEMP"
 
@@ -314,6 +314,35 @@ rc=0
 run_step subst "${tree_subst}" .gitleaks.toml 'cfg_*' || rc=$?
 check "$(verdict test "${rc}" -eq 1 -a "$(count_of subst)" = 4)" "a directory name with substitution text is used as a path (exit ${rc}, count $(count_of subst))"
 check "$(verdict step_clean subst)" "a directory name with substitution text runs nothing and prints nothing"
+
+# A failed history read: the real gitleaks outside a Git repository logs an
+# error line and exits 0. The step must warn without printing the line.
+mkdir -p "${scratch}/plain"
+rc=0
+GL_SHIM="${scratch}/plain" run_step nogit "${tree}" "" "" || rc=$?
+check "$(verdict test "${rc}" -eq 0)" "a failed history read keeps exit 0 (exit ${rc})"
+check "$(verdict grep -q '::warning::gitleaks found no findings but logged' "${scratch}/nogit.log")" "a failed history read warns that the scan may be incomplete"
+check "$(verdict step_clean nogit)" "a failed history read prints nothing and leaves nothing"
+
+# A scan error after findings: a stand-in gitleaks writes a partial count of
+# 2, logs a token and exits 1. The count survives and nothing prints.
+mkdir -p "${scratch}/fake"
+cat >"${scratch}/fake/gitleaks" <<'FAKE'
+#!/usr/bin/env bash
+prev=""
+for word in "$@"; do
+  if [[ ${prev} == --report-path ]]; then printf '2\n' >"${word}"; fi
+  prev="${word}"
+done
+printf 'ERR scan failed near %s\n' "$(head -n 1 "${FAKE_TOKENS}")" >&2
+exit 1
+FAKE
+chmod 0755 "${scratch}/fake/gitleaks"
+rc=0
+FAKE_TOKENS="${scratch}/tokens.txt" GL_SHIM="${scratch}/fake" run_step partial "${tree}" "" "" || rc=$?
+check "$(verdict test "${rc}" -eq 1 -a "$(count_of partial)" = 2)" "a scan error keeps its status and the partial count (exit ${rc}, count $(count_of partial))"
+check "$(verdict grep -q '::error::gitleaks exited 1 before it finished, after 2 finding' "${scratch}/partial.log")" "a scan error reports the partial count"
+check "$(verdict step_clean partial)" "a scan error after findings prints nothing and leaves nothing"
 
 # Clean tree: exit 0, count 0.
 rc=0

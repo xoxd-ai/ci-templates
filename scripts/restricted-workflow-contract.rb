@@ -31,10 +31,10 @@ DETERMINATE_NIX_SHA = "61cbfe2efc2d4e7a8a6d56967c3c1058e846c858"
 # tracing off first. TruffleHog scan drops its stdout, reads results from
 # the --fail exit code and counts error lines of its stderr as they stream. Resolve gitleaks config outputs only whether a
 # config exists. Run gitleaks resolves the path itself, passes --redact,
-# writes only a count through a template report, drops the scanner's own
-# output and removes its work directory. The install steps and the step list
+# writes only a count through a template report, drops the scanner's stdout,
+# counts error lines of its stderr and removes its work directory. The install steps and the step list
 # are unchanged. Previously 82d33165… (TIN-3900, gitleaks 8.30.1).
-EXPECTED_SCANNER_DOCUMENT_SHA256 = "415ef58a490894867e83fad321d754df1d50742d0b4130f4cdf7af505d56f172"
+EXPECTED_SCANNER_DOCUMENT_SHA256 = "8ab7a62322ce05a88cde413638f0055047c31f5667c9940d6fb04ccdc4f0a29c"
 EXPECTED_SCANNER_STEP_NAMES = [
   "Install TruffleHog",
   "TruffleHog scan",

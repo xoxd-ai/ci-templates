@@ -209,17 +209,29 @@ runs:
         if [ -n "$cfg" ]; then
           ARGS+=(--config "$cfg")
         fi
+        # Gitleaks stderr is counted for error lines as it streams, the same
+        # way as TruffleHog's, so a failed history read still shows as a
+        # warning without printing what gitleaks logged.
         set +e
-        gitleaks "${ARGS[@]}" >/dev/null 2>&1
-        rc=$?
+        tally="$(
+          {
+            gitleaks "${ARGS[@]}" 2> >(awk '/ERR|"level":"error"|level=error/ { e++ } END { printf "\ngitleaks_errors=%d\n", e }') >/dev/null
+            printf '\ngitleaks_rc=%s\n' "$?"
+          } | awk '/^gitleaks_rc=[0-9]+$/ { rc = substr($0, 13) } /^gitleaks_errors=[0-9]+$/ { e = substr($0, 17) } END { printf "%s %d\n", (rc == "" ? "missing" : rc), e }'
+        )"
         set -e
+        read -r rc errors <<< "$tally"
         count="$(tr -dc '0-9' 2>/dev/null < "$report" || true)"
         rm -rf "$work"
 
         case "$rc" in
           0)
             count="${count:-0}"
-            echo "gitleaks: no findings."
+            if [[ "${errors:-0}" -gt 0 ]]; then
+              echo "::warning::gitleaks found no findings but logged $errors error line(s), so the scan may be incomplete. Its log is withheld from this log; run gitleaks in a local checkout to read it."
+            else
+              echo "gitleaks: no findings."
+            fi
             ;;
           3)
             if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
@@ -231,8 +243,10 @@ runs:
             rc=1
             ;;
           *)
-            count=0
-            echo "::error::gitleaks exited $rc before it finished. Its output is withheld from this log; run gitleaks in a local checkout to see the error."
+            # A partial report still carries the findings gitleaks saw.
+            if ! [[ "$count" =~ ^[0-9]+$ ]]; then count=0; fi
+            echo "::error::gitleaks exited $rc before it finished, after $count finding(s). Its output is withheld from this log; run gitleaks in a local checkout to see the error."
+            if ! [[ "$rc" =~ ^[1-9][0-9]{0,2}$ ]]; then rc=1; fi
             ;;
         esac
         echo "findings_count=$count" >> "$GITHUB_OUTPUT"

@@ -33,11 +33,12 @@ Versioning: [SemVer 2.0](https://semver.org/).
   `Required` field under `--verbose` and a malformed `.gitleaksignore` entry
   in a warning, both unredacted. The step now passes `--redact`, writes only
   the finding count through a one-line template report, drops the scanner's
-  own stdout and stderr and removes its work directory, so no JSON report
-  with commit messages is written. The log shows the count, a warning when
-  there are findings and an error with the exit status when the scan fails.
-  Findings still exit 1. A scan error now sets `findings_count` to 0 and
-  keeps its own non-zero exit. The `TruffleHog scan` step drops its stdout,
+  stdout, counts the error lines of its stderr as they stream and removes
+  its work directory, so no JSON report with commit messages is written.
+  The log shows the count, a warning when there are findings or logged
+  errors, and an error with the exit status when the scan fails. Findings
+  still exit 1. A scan error keeps its own non-zero exit and the partial
+  count. The `TruffleHog scan` step drops its stdout,
   because TruffleHog prints each verified result with its raw value there,
   and reads results from the `--fail` exit code. Its stderr is counted for
   error lines as it streams and is not kept, so a source error shows as a
