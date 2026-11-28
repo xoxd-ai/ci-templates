@@ -148,15 +148,15 @@ runs:
       run: |
         set -euo pipefail
         cfg=""
-        # Honor explicit config first. extra_paths is split on whitespace
-        # and taken literally, with no wildcard expansion, so the resolved
+        # Honor explicit config first. extra_paths is split on any
+        # whitespace, newlines included, and taken literally, with no wildcard expansion, so the resolved
         # path is always text the caller wrote plus a fixed file name. The
         # path itself is not echoed: the log names only whether a repository
         # config was selected (TIN-8953).
         if [ -f "$GITLEAKS_CONFIG_INPUT" ]; then
           cfg="$GITLEAKS_CONFIG_INPUT"
         else
-          read -r -a extra_paths <<< "$EXTRA_PATHS_INPUT"
+          read -r -d '' -a extra_paths <<< "$EXTRA_PATHS_INPUT" || true
           for p in "${extra_paths[@]}"; do
             for candidate in "$p/.gitleaks.toml" "$p/gitleaks.toml"; do
               if [ -f "$candidate" ]; then cfg="$candidate"; break 2; fi
@@ -174,7 +174,7 @@ runs:
       id: gitleaks
       shell: bash
       env:
-        GITLEAKS_CONFIG: ${{ steps.cfg.outputs.config }}
+        SECRETS_SCAN_CONFIG: ${{ steps.cfg.outputs.config }}
       run: |
         # No finding value may reach the job log, a step output, the summary
         # or a file left on the runner: anyone with read access to the
@@ -188,6 +188,8 @@ runs:
         # scripts/secrets-scan-redact-selftest.sh runs this step against
         # planted fake tokens to prove it. The config path arrives through
         # env, never as script text, so a path is never run as shell code.
+        # Its name is not GITLEAKS_CONFIG, which gitleaks reads natively, so
+        # a caller's own GITLEAKS_CONFIG still applies when none resolves.
         work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gitleaks.XXXXXX")"
         trap 'rm -rf "$work"' EXIT
         trap 'exit 143' TERM INT HUP
@@ -195,8 +197,8 @@ runs:
         report="$work/count.txt"
         printf '%s\n' '{{ len . }}' > "$template"
         ARGS=(detect --source . --redact --report-format template --report-template "$template" --report-path "$report" --exit-code 3)
-        if [ -n "$GITLEAKS_CONFIG" ]; then
-          ARGS+=(--config "$GITLEAKS_CONFIG")
+        if [ -n "$SECRETS_SCAN_CONFIG" ]; then
+          ARGS+=(--config "$SECRETS_SCAN_CONFIG")
         fi
         set +e
         gitleaks "${ARGS[@]}" >/dev/null 2>&1
@@ -230,7 +232,7 @@ runs:
           echo "## Secrets scan"
           echo ""
           echo "- gitleaks findings: **$count**"
-          if [ -n "$GITLEAKS_CONFIG" ]; then
+          if [ -n "$SECRETS_SCAN_CONFIG" ]; then
             echo "- config: repository file"
           fi
         } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

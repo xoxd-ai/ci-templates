@@ -195,7 +195,7 @@ printf '#!/usr/bin/env bash\nexec %q "$@" --no-git\n' "${real_gitleaks}" >"${scr
 chmod 0755 "${scratch}/shim/gitleaks"
 
 # run_step <label> <dir> <config>: runs the real Run gitleaks script in <dir>
-# with GITLEAKS_CONFIG set to <config>, the way a runner does
+# with SECRETS_SCAN_CONFIG set to <config>, the way a runner does
 # (bash -e -o pipefail). Writes <label>.log, <label>.out and <label>.sum, and
 # uses <label>.tmp as RUNNER_TEMP. Returns the step's exit code.
 run_step() {
@@ -207,7 +207,7 @@ run_step() {
     cd "${dir}"
     env PATH="${scratch}/shim:${PATH}" RUNNER_TEMP="${scratch}/${label}.tmp" \
       GITHUB_OUTPUT="${scratch}/${label}.out" GITHUB_STEP_SUMMARY="${scratch}/${label}.sum" \
-      GITLEAKS_CONFIG="${config}" \
+      SECRETS_SCAN_CONFIG="${config}" \
       bash --noprofile --norc -e -o pipefail "${scratch}/gitleaks-step.sh"
   ) >"${scratch}/${label}.log" 2>&1 || rc=$?
   return "${rc}"
@@ -244,6 +244,13 @@ check "$(verdict test "${rc}" -ne 0)" "a malformed config fails the step (exit $
 check "$(verdict grep -q '::error::gitleaks exited' "${scratch}/broken.log")" "a scan error is reported as an error"
 check "$(verdict no_token_in "${scratch}/broken.log" "${scratch}/broken.out" "${scratch}/broken.sum")" "a scan error prints no run of a planted token"
 check "$(verdict empty_dir "${scratch}/broken.tmp")" "a scan error leaves nothing in RUNNER_TEMP"
+
+# A caller's own GITLEAKS_CONFIG, read natively by gitleaks, still applies
+# when no repository config resolves.
+rc=0
+GITLEAKS_CONFIG="${scratch}/rules.toml" run_step native "${tree}" "" || rc=$?
+got_native="$(sed -n 's/^findings_count=//p' "${scratch}/native.out")"
+check "$(verdict test "${got_native}" = 4)" "a caller's GITLEAKS_CONFIG applies when no config resolves (got ${got_native:-none})"
 
 # A config path holding shell substitution text is data, not code.
 rc=0
@@ -366,6 +373,9 @@ run_resolve resolve-literal 'missing cfgdir' || rc=$?
 check "$(verdict test "${rc}" -eq 0)" "resolver with a literal path exits 0 (exit ${rc})"
 check "$(verdict test "$(cat "${scratch}/resolve-literal.out")" = 'config=cfgdir/.gitleaks.toml')" "resolver outputs only the config under a literal extra path"
 check "$(verdict no_token_in "${scratch}/resolve-literal.log" "${scratch}/resolve-literal.out" "${scratch}/resolve-literal.sum")" "resolver with a literal path prints no run of a planted token"
+rc=0
+run_resolve resolve-lines $'missing\ncfgdir\n' || rc=$?
+check "$(verdict test "$(cat "${scratch}/resolve-lines.out")" = 'config=cfgdir/.gitleaks.toml')" "resolver finds a config on the second line of a multi-line extra_paths (exit ${rc})"
 # Control: the step's old command line prints the shim's token.
 (cd "${tree}" && env PATH="${scratch}/th-shim:${PATH}" SHIM_RC=183 SHIM_LAX=1 SHIM_TOKENS="${scratch}/tokens.txt" \
   trufflehog --no-update git "file://${tree}" --only-verified --fail) >"${scratch}/th-control.log" 2>&1 || true

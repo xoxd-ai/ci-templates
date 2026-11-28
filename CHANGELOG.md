@@ -43,9 +43,11 @@ Versioning: [SemVer 2.0](https://semver.org/).
   kept, so a source error shows as a warning. Verified results still fail
   the step. The config notice and the summary no longer echo the config
   path. `Resolve gitleaks config` reads its inputs from the environment and
-  splits `extra_paths` on whitespace without wildcard expansion, so a
-  wildcard no longer matches directories. `Run gitleaks` reads the config
-  path from the environment, so a path is never run as shell code. `just secrets-scan-dir`, part of `just check`, withholds the
+  splits `extra_paths` on any whitespace, newlines included, without
+  wildcard expansion, so a wildcard no longer matches directories. `Run
+  gitleaks` reads the config path from the environment, so a path is never
+  run as shell code, and a caller's own `GITLEAKS_CONFIG` still applies when
+  no repository config resolves. `just secrets-scan-dir`, part of `just check`, withholds the
   scanner's output and prints its exit status.
   To read findings, run the scanners in a local checkout. The new
   `scripts/secrets-scan-redact-selftest.sh` (`just
