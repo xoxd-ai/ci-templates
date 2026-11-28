@@ -23,6 +23,47 @@ Versioning: [SemVer 2.0](https://semver.org/).
   follows the new flag. The `restricted-workflow-contract.rb` legacy
   `spoke-ci.yml` digest is re-recorded.
 
+### Security
+
+- **TIN-8953 `secrets-scan` prints no finding value.** The `Run gitleaks`
+  step ran `gitleaks detect --verbose` without `--redact`, so every finding
+  in a consumer's git history printed in clear text in the job log, which
+  anyone with read access to the calling repository can open. Redaction
+  alone does not close the log: gitleaks 8.30.1 prints a composite rule's
+  `Required` field under `--verbose` and a malformed `.gitleaksignore` entry
+  in a warning, both unredacted. The step now passes `--redact`, writes only
+  the finding count through a one-line template report, drops the scanner's
+  stdout, counts the error lines of its stderr as they stream and removes
+  its work directory, so no JSON report with commit messages is written.
+  The log shows the count, a warning when there are findings or logged
+  errors, and an error with the exit status when the scan fails. Findings
+  still exit 1. A scan error keeps its own non-zero exit and the partial
+  count. The `TruffleHog scan` step drops its stdout,
+  because TruffleHog prints each verified result with its raw value there,
+  and reads results from the `--fail` exit code. Its stderr is counted for
+  error lines as it streams and is not kept, so a source error shows as a
+  warning. Verified results still fail the step. The config notice and the summary no longer echo the config
+  path. `Run gitleaks` resolves the config itself and notes whether one was
+  found, expanding `gitleaks-config` and `extra_paths` once and in the
+  caller's environment, so a directory name matched by a wildcard never
+  reaches a step output or script text. `Resolve gitleaks config` now only
+  prints a note and its `config` output is gone. It was internal to the
+  composite. Each scan step turns tracing off first, so inherited `xtrace`
+  prints no expanded path. A caller's own `GITLEAKS_CONFIG` still applies
+  when no config resolves.
+  To read findings, run the scanners in a local checkout. The new
+  `scripts/secrets-scan-redact-selftest.sh` (`just
+  secrets-scan-redact-selftest`, part of `just check`) runs both real step
+  scripts against random fake tokens: a default-rule token, a composite rule
+  pair and a raw token in `.gitleaksignore` for gitleaks, and a shim that
+  prints a token for TruffleHog and refuses a call without `--fail`. It requires the right exit codes and counts,
+  no 6-character run of a token in any log, output or summary, and nothing
+  left in `RUNNER_TEMP`. Control runs with the old command lines must leak,
+  so the test can see a leak. The `restricted-workflow-contract.rb` scanner
+  document digest is re-recorded. The reusable workflows reach the fix when
+  the release repoints their internal `@v5.1.1` refs. Logs already written
+  by earlier runs keep their clear text until the consumer deletes them.
+
 ## [5.2.0] — 2026-10-22
 
 ### Added

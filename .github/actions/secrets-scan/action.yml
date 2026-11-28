@@ -73,7 +73,48 @@ runs:
     - name: TruffleHog scan
       shell: bash
       run: |
-        trufflehog --no-update git "file://${GITHUB_WORKSPACE:-$PWD}" ${{ inputs.trufflehog-args }} --fail
+        set +x
+        # TruffleHog prints each verified result with its raw value, and the
+        # job log is readable by anyone with read access to the calling
+        # repository (TIN-8953). Its stdout, where results go, is dropped,
+        # and --fail's exit 183 says results were found. Its own log lines
+        # on stderr are counted for error lines as they stream, so a source
+        # error still shows as a warning, and nothing it prints reaches the
+        # log or a file. The status and error-count lines start with a
+        # newline, so a scanner killed mid-line cannot hide them, and a
+        # missing status fails the step. trufflehog-args expands once, as
+        # before, and tracing is off. The redirections wrap a group, so a
+        # trailing newline in trufflehog-args cannot split the command out
+        # of them.
+        set +e
+        tally="$(
+          {
+            {
+              trufflehog --no-update git "file://${GITHUB_WORKSPACE:-$PWD}" ${{ inputs.trufflehog-args }} --fail
+            } 2> >(awk '/(^|[[:space:]])error([[:space:]]|$)|"level":"error"/ { e++ } END { printf "\ntrufflehog_errors=%d\n", e }') >/dev/null
+            printf '\ntrufflehog_rc=%s\n' "$?"
+          } | awk '/^trufflehog_rc=[0-9]+$/ { rc = substr($0, 15) } /^trufflehog_errors=[0-9]+$/ { e = substr($0, 19) } END { printf "%s %d\n", (rc == "" ? "missing" : rc), e }'
+        )"
+        set -e
+        read -r rc errors <<< "$tally"
+        case "$rc" in
+          0)
+            if [[ "${errors:-0}" -gt 0 ]]; then
+              echo "::warning::TruffleHog found no results but logged $errors error line(s), so the scan may be incomplete. Its log is withheld from this log; run it in a local checkout to read it."
+            else
+              echo "TruffleHog: no results."
+            fi
+            ;;
+          183)
+            echo "::error::TruffleHog reported findings. Their values are withheld from this log; run TruffleHog in a local checkout to read them."
+            exit 1
+            ;;
+          *)
+            echo "::error::TruffleHog exited ${rc:-missing} before it finished. Its output is withheld from this log; run it in a local checkout to see the error."
+            if [[ "$rc" =~ ^[1-9][0-9]{0,2}$ ]]; then exit "$rc"; fi
+            exit 1
+            ;;
+        esac
 
     - name: Install gitleaks
       shell: bash
@@ -107,53 +148,112 @@ runs:
       id: cfg
       shell: bash
       run: |
-        set -euo pipefail
-        cfg=""
-        # Honor explicit config first.
-        if [ -f "${{ inputs.gitleaks-config }}" ]; then
-          cfg="${{ inputs.gitleaks-config }}"
-        else
+        set +x
+        # Run gitleaks resolves the config itself and reports it, so the
+        # caller's gitleaks-config and extra_paths expand once and a matched
+        # directory name never leaves that step's shell (TIN-8953). This
+        # step stays so the reviewed step list does not change.
+        echo "gitleaks config is resolved in the Run gitleaks step."
+
+    - name: Run gitleaks
+      id: gitleaks
+      shell: bash
+      run: |
+        set +x
+        # No finding value may reach the job log, a step output, the summary
+        # or a file left on the runner: anyone with read access to the
+        # calling repository can open the log (TIN-8953). So gitleaks writes
+        # no JSON report. A one-line template report carries only the count,
+        # and the scanner's own stdout and stderr are dropped, because
+        # gitleaks 8.30.1 prints a composite rule's Required field under
+        # --verbose and a malformed .gitleaksignore entry in a warning, both
+        # unredacted. --redact stays as a second guard. Exit 3 means
+        # findings; any other non-zero exit is a scan error.
+        # scripts/secrets-scan-redact-selftest.sh runs this step against
+        # planted fake tokens to prove it. The config path is resolved here
+        # and held only in $cfg: a matched directory name is never put back
+        # into script text, an output or, with tracing off, the log. A
+        # caller's own GITLEAKS_CONFIG, which gitleaks reads natively, still
+        # applies when no config resolves.
+        # Resolve first, before this step sets any variable of its own, so
+        # the caller's text expands against the caller's environment, and
+        # expand each input once. Explicit config first, then extra_paths.
+        # nounset, as the resolver had on main, so caller text naming an
+        # unset variable fails the step instead of dropping the config.
+        set -u
+        cfg="${{ inputs.gitleaks-config }}"
+        if [ ! -f "$cfg" ]; then
+          cfg=""
           for p in ${{ inputs.extra_paths }}; do
             for candidate in "$p/.gitleaks.toml" "$p/gitleaks.toml"; do
               if [ -f "$candidate" ]; then cfg="$candidate"; break 2; fi
             done
           done
         fi
-        echo "config=$cfg" >> "$GITHUB_OUTPUT"
+        set +u
         if [ -n "$cfg" ]; then
-          echo "::notice::gitleaks using config $cfg"
+          echo "::notice::gitleaks using a repository config file"
         else
           echo "::notice::gitleaks running without explicit config"
         fi
-
-    - name: Run gitleaks
-      id: gitleaks
-      shell: bash
-      run: |
+        work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gitleaks.XXXXXX")"
+        trap 'rm -rf "$work"' EXIT
+        trap 'exit 143' TERM INT HUP
+        template="$work/count.tmpl"
+        report="$work/count.txt"
+        printf '%s\n' '{{ len . }}' > "$template"
+        ARGS=(detect --source . --redact --report-format template --report-template "$template" --report-path "$report" --exit-code 3)
+        if [ -n "$cfg" ]; then
+          ARGS+=(--config "$cfg")
+        fi
+        # Gitleaks stderr is counted for error lines as it streams, the same
+        # way as TruffleHog's, so a failed history read still shows as a
+        # warning without printing what gitleaks logged.
         set +e
-        report="${RUNNER_TEMP:-/tmp}/gitleaks-report.json"
-        ARGS=(detect --source . --verbose --report-format json --report-path "$report" --exit-code 1)
-        if [ -n "${{ steps.cfg.outputs.config }}" ]; then
-          ARGS+=(--config "${{ steps.cfg.outputs.config }}")
-        fi
-        gitleaks "${ARGS[@]}"
-        rc=$?
+        tally="$(
+          {
+            gitleaks "${ARGS[@]}" 2> >(awk '/ERR|"level":"error"|level=error/ { e++ } END { printf "\ngitleaks_errors=%d\n", e }') >/dev/null
+            printf '\ngitleaks_rc=%s\n' "$?"
+          } | awk '/^gitleaks_rc=[0-9]+$/ { rc = substr($0, 13) } /^gitleaks_errors=[0-9]+$/ { e = substr($0, 17) } END { printf "%s %d\n", (rc == "" ? "missing" : rc), e }'
+        )"
         set -e
+        read -r rc errors <<< "$tally"
+        count="$(tr -dc '0-9' 2>/dev/null < "$report" || true)"
+        rm -rf "$work"
 
-        # Findings count from JSON report (empty file = no findings).
-        if [ -s "$report" ]; then
-          count=$(jq 'length' "$report" 2>/dev/null || echo 0)
-        else
-          count=0
-        fi
+        case "$rc" in
+          0)
+            count="${count:-0}"
+            if [[ "${errors:-0}" -gt 0 ]]; then
+              echo "::warning::gitleaks found no findings but logged $errors error line(s), so the scan may be incomplete. Its log is withheld from this log; run gitleaks in a local checkout to read it."
+            else
+              echo "gitleaks: no findings."
+            fi
+            ;;
+          3)
+            if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::warning::gitleaks reported $count finding(s). Their values are withheld from this log; run gitleaks in a local checkout to read them."
+            else
+              count=0
+              echo "::error::gitleaks reported findings, but their count could not be read. Run gitleaks in a local checkout to read them."
+            fi
+            rc=1
+            ;;
+          *)
+            # A partial report still carries the findings gitleaks saw.
+            if ! [[ "$count" =~ ^[0-9]+$ ]]; then count=0; fi
+            echo "::error::gitleaks exited $rc before it finished, after $count finding(s). Its output is withheld from this log; run gitleaks in a local checkout to see the error."
+            if ! [[ "$rc" =~ ^[1-9][0-9]{0,2}$ ]]; then rc=1; fi
+            ;;
+        esac
         echo "findings_count=$count" >> "$GITHUB_OUTPUT"
 
         {
           echo "## Secrets scan"
           echo ""
           echo "- gitleaks findings: **$count**"
-          if [ -n "${{ steps.cfg.outputs.config }}" ]; then
-            echo "- config: \`${{ steps.cfg.outputs.config }}\`"
+          if [ -n "$cfg" ]; then
+            echo "- config: repository file"
           fi
         } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 

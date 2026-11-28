@@ -9,7 +9,7 @@ _default:
     @just --list --unsorted
 
 # Run all repository-local validation.
-check: yaml-parse json-parse vendored-schema-provenance-check repo-manifest-validate manifest-validate-selftest internal-refs-check js-bazel-runner-contract-check rust-bazel-application-contract-check flywheel-reapi-proof-contract-check restricted-workflow-contract-check runner-group-contract-selftest runner-group-contract-check required-gate-contract-selftest required-gate-contract-check repo-role-census-contract-selftest repo-role-census-contract-check endpoint-free-check ci-cached-endpoint-free-check cache-backed-optin-contract-check cache-contract-selftest secrets-scan-dir lint-runs-on-selftest lint-runs-on-check no-hosted-runners-selftest no-hosted-runners-check
+check: yaml-parse json-parse vendored-schema-provenance-check repo-manifest-validate manifest-validate-selftest internal-refs-check js-bazel-runner-contract-check rust-bazel-application-contract-check flywheel-reapi-proof-contract-check restricted-workflow-contract-check runner-group-contract-selftest runner-group-contract-check required-gate-contract-selftest required-gate-contract-check repo-role-census-contract-selftest repo-role-census-contract-check endpoint-free-check ci-cached-endpoint-free-check cache-backed-optin-contract-check cache-contract-selftest secrets-scan-dir secrets-scan-redact-selftest lint-runs-on-selftest lint-runs-on-check no-hosted-runners-selftest no-hosted-runners-check
     @echo "ci-templates checks passed."
 
 # Parse all GitHub workflow/action YAML with Ruby's stdlib YAML parser.
@@ -163,9 +163,20 @@ cache-contract-selftest:
 manifest-validate-selftest:
     cd {{ root }} && bash scripts/manifest-schema-validate-selftest.sh
 
-# Scan current files for secrets.
+# Scan current files for secrets. Part of `just check`, which may run where
+# others read the log, so the scanner's own output is withheld: gitleaks
+# prints a malformed .gitleaksignore entry and, under --verbose, a composite
+# rule's Required field unredacted (TIN-8953). Run the command in the message
+# with --verbose in your own terminal to read findings.
 secrets-scan-dir:
-    cd {{ root }} && gitleaks dir --config .gitleaks.toml --redact --verbose .
+    cd {{ root }} && rc=0 && gitleaks dir --config .gitleaks.toml --redact . >/dev/null 2>&1 || rc=$?; if [ "$rc" -ne 0 ]; then echo "gitleaks dir exited $rc (1 means findings). Output withheld; run gitleaks dir --config .gitleaks.toml --redact --verbose . in your own terminal to read it." >&2; exit "$rc"; fi; echo "gitleaks dir: no leaks found"
+
+# Prove the secrets-scan composite prints no finding: run its real gitleaks
+# and TruffleHog step scripts against random fake tokens and require no run of
+# a token in any log, output or summary, plus control runs of the old command
+# lines that leak. TIN-8953.
+secrets-scan-redact-selftest:
+    cd {{ root }} && bash scripts/secrets-scan-redact-selftest.sh
 
 # Scan git history for secrets.
 secrets-scan:
