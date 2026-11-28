@@ -36,7 +36,7 @@ DETERMINATE_NIX_SHA = "61cbfe2efc2d4e7a8a6d56967c3c1058e846c858"
 # lines of its stderr and removes its work directory. The install steps and
 # the step list are unchanged. Previously 82d33165… (TIN-3900, gitleaks
 # 8.30.1).
-EXPECTED_SCANNER_DOCUMENT_SHA256 = "2db348e95e3f8a35e637c4a3ebf6ecc4cf4f65226797438f49e0e5a8fa46383b"
+EXPECTED_SCANNER_DOCUMENT_SHA256 = "007456834c0c011e77ec5e8337e52b2c34170fe57112377dd03bba5b76b60511"
 EXPECTED_SCANNER_STEP_NAMES = [
   "Install TruffleHog",
   "TruffleHog scan",

@@ -311,6 +311,15 @@ rc=0
 COUNT_FILE="${scratch}/expansions" run_step once "${tree_glob}" '$(printf c >>"$COUNT_FILE")missing.toml' '$(printf e >>"$COUNT_FILE"; echo rules)' || rc=$?
 check "$(verdict test "$(cat "${scratch}/expansions")" = ce)" "gitleaks-config and extra_paths each expand once ($(cat "${scratch}/expansions"))"
 check "$(verdict test "${rc}" -eq 1 -a "$(count_of once)" = 4)" "a config found through an expanded extra path applies (exit ${rc}, count $(count_of once))"
+check "$(verdict step_clean once)" "expanding the config inputs once prints nothing and leaves nothing"
+
+# Caller config text that names an unset variable fails the step, as the
+# resolver's nounset did on main, instead of dropping the config.
+rc=0
+# shellcheck disable=SC2016 # literal caller text under test
+run_step unset "${tree_glob}" '$SELFTEST_UNSET_DIR/.gitleaks.toml' '' || rc=$?
+check "$(verdict test "${rc}" -ne 0 -a "${rc}" -ne 3)" "config text with an unset variable fails the step (exit ${rc})"
+check "$(verdict step_clean unset)" "config text with an unset variable prints nothing and leaves nothing"
 
 # A quoted extra path with a space resolves as on main.
 mkdir -p "${tree_glob}/security configs"

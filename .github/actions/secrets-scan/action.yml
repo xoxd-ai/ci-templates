@@ -178,6 +178,9 @@ runs:
         # Resolve first, before this step sets any variable of its own, so
         # the caller's text expands against the caller's environment, and
         # expand each input once. Explicit config first, then extra_paths.
+        # nounset, as the resolver had on main, so caller text naming an
+        # unset variable fails the step instead of dropping the config.
+        set -u
         cfg="${{ inputs.gitleaks-config }}"
         if [ ! -f "$cfg" ]; then
           cfg=""
@@ -187,6 +190,7 @@ runs:
             done
           done
         fi
+        set +u
         if [ -n "$cfg" ]; then
           echo "::notice::gitleaks using a repository config file"
         else
