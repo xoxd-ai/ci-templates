@@ -330,19 +330,25 @@ check "$(verdict empty_dir "${scratch}/clean.tmp")" "a clean tree leaves nothing
 mkdir -p "${scratch}/th-shim"
 cat >"${scratch}/th-shim/trufflehog" <<'SHIM'
 #!/usr/bin/env bash
-# The step must ask for --fail and --json, or the shim refuses with 99.
-# SHIM_LAX lets the control run use the old command line.
+# The step must ask for --fail, or the shim refuses with 99. A
+# --max-depth other than 2 means the args expanded twice: 97.
+prev=""
+for word in "$@"; do
+  if [[ ${prev} == --max-depth && ${word} != 2 ]]; then exit 97; fi
+  prev="${word}"
+done
+# The step must ask for --fail, or the shim refuses with 99.
 args=" $* "
-if [[ -z ${SHIM_LAX:-} && (${args} != *" --fail "* || ${args} != *" --json "*) ]]; then exit 99; fi
+if [[ ${args} != *" --fail "* ]]; then exit 99; fi
 # TruffleHog refuses a repeated flag, so the shim does too, with 98.
 json=0
 for word in "$@"; do [[ ${word} == --json ]] && json=$((json + 1)); done
 if [[ ${json} -gt 1 ]]; then exit 98; fi
 token="$(head -n 1 "${SHIM_TOKENS}")"
-if [[ ${SHIM_RC} == 183 ]]; then printf '{"Raw":"%s"}\n' "${token}"; fi
+if [[ ${SHIM_RC} == 183 ]]; then printf 'Found verified result\nRaw result: %s\n' "${token}"; fi
 printf 'level=info found %s\n' "${token}" >&2
 if [[ -n ${SHIM_ERROR} ]]; then printf '2026-01-01T00:00:00Z\terror\tsource failed near %s\n' "${token}" >&2; fi
-if [[ -n ${SHIM_PARTIAL:-} ]]; then printf '{"Raw":"%s' "${token}"; fi
+if [[ -n ${SHIM_PARTIAL:-} ]]; then printf 'Raw result: %s' "${token}"; fi
 exit "${SHIM_RC}"
 SHIM
 chmod 0755 "${scratch}/th-shim/trufflehog"
@@ -360,7 +366,7 @@ run_th() {
   : >"${scratch}/${label}.sum"
   (
     cd "${tree}"
-    env PATH="${scratch}/th-shim:${PATH}" SHIM_RC="$2" SHIM_ERROR="${3:-}" SHIM_PARTIAL="${4:-}" \
+    env PATH="${scratch}/th-shim:${PATH}" SHIM_RC="$2" SHIM_ERROR="${3:-}" SHIM_PARTIAL="${4:-}" SHIM_DEPTH=2 \
       SHIM_TOKENS="${scratch}/tokens.txt" GITHUB_WORKSPACE="${tree}" \
       RUNNER_TEMP="${scratch}/${label}.tmp" GITHUB_OUTPUT="${scratch}/${label}.out" \
       GITHUB_STEP_SUMMARY="${scratch}/${label}.sum" "$(trace_env)" \
@@ -376,7 +382,7 @@ TRACE=1
 run_th th-found 183 || rc=$?
 TRACE=""
 check "$(verdict test "${rc}" -eq 1)" "TruffleHog results fail the step (exit ${rc})"
-check "$(verdict grep -q 'reported 1 result' "${scratch}/th-found.log")" "TruffleHog step reports the result count"
+check "$(verdict grep -q 'reported verified results' "${scratch}/th-found.log")" "TruffleHog step reports that results were found"
 check "$(verdict th_clean th-found)" "TruffleHog results leave no run of a token and nothing in RUNNER_TEMP"
 rc=0
 run_th th-none 0 || rc=$?
@@ -398,11 +404,18 @@ check "$(verdict test "${rc}" -eq 137)" "a TruffleHog killed mid-line keeps its 
 check "$(verdict th_clean th-killed)" "a TruffleHog killed mid-line leaves no run of a token and nothing in RUNNER_TEMP"
 rc=0
 run_th th-json 183 "" "" "--only-verified --json" || rc=$?
-check "$(verdict test "${rc}" -eq 1)" "caller args that already hold --json get no second one (exit ${rc})"
+check "$(verdict test "${rc}" -eq 1)" "caller args that hold --json still work (exit ${rc})"
 check "$(verdict th_clean th-json)" "caller args with --json leave no run of a token and nothing in RUNNER_TEMP"
 rc=0
 run_th th-json-quoted 183 "" "" '--only-verified "--json"' || rc=$?
-check "$(verdict test "${rc}" -eq 1)" "caller args with a quoted --json get no second one (exit ${rc})"
+check "$(verdict test "${rc}" -eq 1)" "caller args with a quoted --json still work (exit ${rc})"
+check "$(verdict th_clean th-json-quoted)" "caller args with a quoted --json leave no run of a token and nothing in RUNNER_TEMP"
+# trufflehog-args expands once, as on main: an arithmetic side effect in the
+# args reaches the scanner unchanged.
+rc=0
+# shellcheck disable=SC2016 # literal caller text under test
+run_th th-once 0 "" "" '--max-depth "$((SHIM_DEPTH--))"' || rc=$?
+check "$(verdict test "${rc}" -eq 0)" "trufflehog-args expands once (exit ${rc})"
 
 # Resolver: it reports only whether a config exists, so a wildcard that
 # matches a directory named with a token prints nothing.
@@ -443,7 +456,7 @@ run_resolve resolve-none 'missing' || rc=$?
 check "$(verdict test "${rc}" -eq 0 -a "$(cat "${scratch}/resolve-none.out")" = 'found=false')" "resolver outputs found=false when no config exists (exit ${rc})"
 
 # Control: the step's old command line prints the shim's token.
-(cd "${tree}" && env PATH="${scratch}/th-shim:${PATH}" SHIM_RC=183 SHIM_LAX=1 SHIM_TOKENS="${scratch}/tokens.txt" \
+(cd "${tree}" && env PATH="${scratch}/th-shim:${PATH}" SHIM_RC=183 SHIM_TOKENS="${scratch}/tokens.txt" \
   trufflehog --no-update git "file://${tree}" --only-verified --fail) >"${scratch}/th-control.log" 2>&1 || true
 if no_token_in "${scratch}/th-control.log"; then
   check false "control TruffleHog run with the old command line prints the token"

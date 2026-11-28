@@ -37,11 +37,11 @@ Versioning: [SemVer 2.0](https://semver.org/).
   with commit messages is written. The log shows the count, a warning when
   there are findings and an error with the exit status when the scan fails.
   Findings still exit 1. A scan error now sets `findings_count` to 0 and
-  keeps its own non-zero exit. The `TruffleHog scan` step counts its JSON
-  results on a pipe, because TruffleHog prints each verified result with its
-  raw value. Its stderr is counted for error lines as it streams and is not
-  kept, so a source error shows as a warning. Verified results still fail
-  the step. The config notice and the summary no longer echo the config
+  keeps its own non-zero exit. The `TruffleHog scan` step drops its stdout,
+  because TruffleHog prints each verified result with its raw value there,
+  and reads results from the `--fail` exit code. Its stderr is counted for
+  error lines as it streams and is not kept, so a source error shows as a
+  warning. Verified results still fail the step. The config notice and the summary no longer echo the config
   path. `Resolve gitleaks config` outputs only `found=true` or
   `found=false`, and `Run gitleaks` resolves the path itself, so a directory
   name matched by a wildcard in `extra_paths` never reaches a step output
@@ -49,15 +49,13 @@ Versioning: [SemVer 2.0](https://semver.org/).
   `gitleaks-config` expand exactly as before. Each scan step turns tracing
   off first, so inherited `xtrace` prints no expanded path. A caller's own
   `GITLEAKS_CONFIG` still applies when no config resolves. The `config`
-  output of that step is gone. It was internal to the composite. `--json` is
-  added to TruffleHog only when `trufflehog-args` lacks it.
+  output of that step is gone. It was internal to the composite.
   To read findings, run the scanners in a local checkout. The new
   `scripts/secrets-scan-redact-selftest.sh` (`just
   secrets-scan-redact-selftest`, part of `just check`) runs both real step
   scripts against random fake tokens: a default-rule token, a composite rule
   pair and a raw token in `.gitleaksignore` for gitleaks, and a shim that
-  prints a token for TruffleHog and refuses a call without `--fail` and
-  `--json`. It requires the right exit codes and counts,
+  prints a token for TruffleHog and refuses a call without `--fail`. It requires the right exit codes and counts,
   no 6-character run of a token in any log, output or summary, and nothing
   left in `RUNNER_TEMP`. Control runs with the old command lines must leak,
   so the test can see a leak. The `restricted-workflow-contract.rb` scanner
