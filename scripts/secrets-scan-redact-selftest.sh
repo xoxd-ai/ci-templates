@@ -370,8 +370,12 @@ check "$(verdict empty_dir "${scratch}/clean.tmp")" "a clean tree leaves nothing
 mkdir -p "${scratch}/th-shim"
 cat >"${scratch}/th-shim/trufflehog" <<'SHIM'
 #!/usr/bin/env bash
-# The step must ask for --fail, or the shim refuses with 99. A
-# --max-depth other than 2 means the args expanded twice: 97.
+# A log line with the token comes first, before any argument check, so a
+# step that lets stderr reach the log fails the test whatever the shim
+# does next.
+token="$(head -n 1 "${SHIM_TOKENS}")"
+printf 'level=info found %s\n' "${token}" >&2
+# A --max-depth other than 2 means the args expanded twice: 97.
 prev=""
 for word in "$@"; do
   if [[ ${prev} == --max-depth && ${word} != 2 ]]; then exit 97; fi
@@ -384,9 +388,7 @@ if [[ ${args} != *" --fail "* ]]; then exit 99; fi
 json=0
 for word in "$@"; do [[ ${word} == --json ]] && json=$((json + 1)); done
 if [[ ${json} -gt 1 ]]; then exit 98; fi
-token="$(head -n 1 "${SHIM_TOKENS}")"
 if [[ ${SHIM_RC} == 183 ]]; then printf 'Found verified result\nRaw result: %s\n' "${token}"; fi
-printf 'level=info found %s\n' "${token}" >&2
 if [[ -n ${SHIM_ERROR} ]]; then printf '2026-01-01T00:00:00Z\terror\tsource failed near %s\n' "${token}" >&2; fi
 if [[ -n ${SHIM_PARTIAL:-} ]]; then printf 'Raw result: %s' "${token}"; fi
 exit "${SHIM_RC}"
