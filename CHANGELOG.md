@@ -25,22 +25,26 @@ Versioning: [SemVer 2.0](https://semver.org/).
 
 ### Security
 
-- **TIN-8953 `secrets-scan` redacts gitleaks output.** The `Run gitleaks`
+- **TIN-8953 `secrets-scan` prints no finding value.** The `Run gitleaks`
   step ran `gitleaks detect --verbose` without `--redact`, so every finding
   in a consumer's git history printed in clear text in the job log, which
   anyone with read access to the calling repository can open. The step now
-  passes `--redact`, and gitleaks writes `REDACTED` for each secret, match
-  and line in the log and in the JSON report. The finding count, the exit
-  code and the step summary are unchanged. The new
-  `scripts/secrets-scan-redact-selftest.sh` (`just
-  secrets-scan-redact-selftest`, part of `just check`) reads the step's exact
-  `ARGS` line, plants a random fake token in a scratch repository and
-  requires a redacted log and report. Its control run without `--redact` must
-  leak the token, so the test can see a leak. It also requires `--redact` on
-  every direct gitleaks scan in the Justfile. The
-  `restricted-workflow-contract.rb` scanner document digest is re-recorded.
-  Logs already written by earlier runs keep their clear text until the
-  consumer deletes them.
+  passes `--redact` and leaves out `--verbose`. Gitleaks 8.30.1 prints a
+  composite rule's `Required` field unredacted under `--verbose` even with
+  `--redact`, so redaction alone does not close the log. The log now shows
+  the gitleaks summary and the count. The JSON report is redacted and is
+  removed once counted. The `findings_count` output, the exit code and the
+  step summary are unchanged. To read the findings, run gitleaks in a local
+  checkout. The new `scripts/secrets-scan-redact-selftest.sh` (`just
+  secrets-scan-redact-selftest`, part of `just check`) checks how the step
+  uses its `ARGS` line, plants random fake tokens, a composite rule pair
+  among them, and requires that no 8-character run of a token reaches the
+  log or the report. Its control run with the old flags must leak, so the
+  test can see a leak. It also requires `--redact` on every direct gitleaks
+  scan in the Justfile. The `restricted-workflow-contract.rb` scanner
+  document digest is re-recorded. The reusable workflows reach the fix when
+  the release repoints their internal `@v5.1.1` refs. Logs already written by
+  earlier runs keep their clear text until the consumer deletes them.
 
 ## [5.2.0] — 2026-10-22
 

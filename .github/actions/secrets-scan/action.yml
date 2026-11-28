@@ -132,13 +132,15 @@ runs:
       run: |
         set +e
         report="${RUNNER_TEMP:-/tmp}/gitleaks-report.json"
-        # --redact replaces each finding's secret, match and line with
-        # REDACTED in the job log and in the report. --verbose prints every
-        # finding, and job logs are readable by anyone with read access to
-        # the calling repository, so the scan must never print a value.
-        # scripts/secrets-scan-redact-selftest.sh plants a fake finding and
-        # runs this ARGS line to prove it (TIN-8953).
-        ARGS=(detect --source . --verbose --redact --report-format json --report-path "$report" --exit-code 1)
+        # The job log must never hold a finding value: anyone with read access
+        # to the calling repository can open it. --verbose is left off because
+        # gitleaks 8.30.1 prints a composite rule's Required field unredacted
+        # under --verbose, even with --redact. --redact still masks the
+        # secret, match and line in the JSON report, and the report is removed
+        # once it is counted. The log shows the summary line and the count.
+        # scripts/secrets-scan-redact-selftest.sh runs this ARGS line against
+        # planted fake tokens to prove it (TIN-8953).
+        ARGS=(detect --source . --redact --report-format json --report-path "$report" --exit-code 1)
         if [ -n "${{ steps.cfg.outputs.config }}" ]; then
           ARGS+=(--config "${{ steps.cfg.outputs.config }}")
         fi
@@ -152,6 +154,7 @@ runs:
         else
           count=0
         fi
+        rm -f "$report"
         echo "findings_count=$count" >> "$GITHUB_OUTPUT"
 
         {
