@@ -189,12 +189,9 @@ runs:
         # directory name is never put back into script text, an output or,
         # with tracing off, the log. A caller's own GITLEAKS_CONFIG, which
         # gitleaks reads natively, still applies when no config resolves.
-        work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gitleaks.XXXXXX")"
-        trap 'rm -rf "$work"' EXIT
-        trap 'exit 143' TERM INT HUP
-        template="$work/count.tmpl"
-        report="$work/count.txt"
-        printf '%s\n' '{{ len . }}' > "$template"
+        # Resolve first, before this step sets any variable of its own, so
+        # the caller's text expands against the same environment as in
+        # Resolve gitleaks config.
         cfg=""
         if [ -f "${{ inputs.gitleaks-config }}" ]; then
           cfg="${{ inputs.gitleaks-config }}"
@@ -205,6 +202,12 @@ runs:
             done
           done
         fi
+        work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gitleaks.XXXXXX")"
+        trap 'rm -rf "$work"' EXIT
+        trap 'exit 143' TERM INT HUP
+        template="$work/count.tmpl"
+        report="$work/count.txt"
+        printf '%s\n' '{{ len . }}' > "$template"
         ARGS=(detect --source . --redact --report-format template --report-template "$template" --report-path "$report" --exit-code 3)
         if [ -n "$cfg" ]; then
           ARGS+=(--config "$cfg")

@@ -301,6 +301,17 @@ check "$(verdict test "${rc}" -eq 1)" "with a wildcard config the step exits 1 (
 check "$(verdict test "$(count_of glob)" = 4)" "a config found through a wildcard applies (got $(count_of glob))"
 check "$(verdict step_clean glob)" "with a wildcard config and inherited tracing nothing prints and nothing is left"
 
+# The caller's config text expands before the step sets variables of its
+# own: a gitleaks-config of $work/.gitleaks.toml with work set by the caller
+# still selects the caller's rules.
+mkdir -p "${tree_glob}/rules"
+cp "${scratch}/rules.toml" "${tree_glob}/rules/.gitleaks.toml"
+rc=0
+# shellcheck disable=SC2016 # literal caller text under test
+work=rules run_step workvar "${tree_glob}" '$work/.gitleaks.toml' '' || rc=$?
+check "$(verdict test "${rc}" -eq 1 -a "$(count_of workvar)" = 4)" "caller config text expands before the step's own variables (exit ${rc}, count $(count_of workvar))"
+check "$(verdict step_clean workvar)" "caller config text with a variable prints nothing and leaves nothing"
+
 # A matched directory name holding shell substitution text is data, not
 # code: the path stays in a variable and is never put back into script text.
 tree_subst="${scratch}/tree-subst"
@@ -445,6 +456,7 @@ rc=0
 # shellcheck disable=SC2016 # literal caller text under test
 run_th th-once 0 "" "" '--max-depth "$((SHIM_DEPTH--))"' || rc=$?
 check "$(verdict test "${rc}" -eq 0)" "trufflehog-args expands once (exit ${rc})"
+check "$(verdict th_clean th-once)" "trufflehog-args expanding once leaves no run of a token and nothing in RUNNER_TEMP"
 
 # Resolver: it reports only whether a config exists, so a wildcard that
 # matches a directory named with a token prints nothing.
