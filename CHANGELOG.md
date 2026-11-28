@@ -28,23 +28,30 @@ Versioning: [SemVer 2.0](https://semver.org/).
 - **TIN-8953 `secrets-scan` prints no finding value.** The `Run gitleaks`
   step ran `gitleaks detect --verbose` without `--redact`, so every finding
   in a consumer's git history printed in clear text in the job log, which
-  anyone with read access to the calling repository can open. The step now
-  passes `--redact` and leaves out `--verbose`. Gitleaks 8.30.1 prints a
-  composite rule's `Required` field unredacted under `--verbose` even with
-  `--redact`, so redaction alone does not close the log. The log now shows
-  the gitleaks summary and the count. The JSON report is redacted and is
-  removed once counted. The `findings_count` output, the exit code and the
-  step summary are unchanged. To read the findings, run gitleaks in a local
-  checkout. The new `scripts/secrets-scan-redact-selftest.sh` (`just
-  secrets-scan-redact-selftest`, part of `just check`) checks how the step
-  uses its `ARGS` line, plants random fake tokens, a composite rule pair
-  among them, and requires that no 8-character run of a token reaches the
-  log or the report. Its control run with the old flags must leak, so the
-  test can see a leak. It also requires `--redact` on every direct gitleaks
-  scan in the Justfile. The `restricted-workflow-contract.rb` scanner
+  anyone with read access to the calling repository can open. Redaction
+  alone does not close the log: gitleaks 8.30.1 prints a composite rule's
+  `Required` field under `--verbose` and a malformed `.gitleaksignore` entry
+  in a warning, both unredacted. The step now passes `--redact`, writes only
+  the finding count through a one-line template report, drops the scanner's
+  own stdout and stderr and removes its work directory, so no JSON report
+  with commit messages is written. The log shows the count, a warning when
+  there are findings and an error with the exit status when the scan fails.
+  Findings still exit 1. A scan error now sets `findings_count` to 0 and
+  keeps its own non-zero exit. The `TruffleHog scan` step counts its JSON
+  results on a pipe and drops stderr, because TruffleHog prints each
+  verified result with its raw value. Verified results still fail the step.
+  To read findings, run the scanners in a local checkout. The new
+  `scripts/secrets-scan-redact-selftest.sh` (`just
+  secrets-scan-redact-selftest`, part of `just check`) runs both real step
+  scripts against random fake tokens: a default-rule token, a composite rule
+  pair and a raw token in `.gitleaksignore` for gitleaks, and a shim that
+  prints a token for TruffleHog. It requires the right exit codes and counts,
+  no 6-character run of a token in any log, output or summary, and nothing
+  left in `RUNNER_TEMP`. Control runs with the old command lines must leak,
+  so the test can see a leak. The `restricted-workflow-contract.rb` scanner
   document digest is re-recorded. The reusable workflows reach the fix when
-  the release repoints their internal `@v5.1.1` refs. Logs already written by
-  earlier runs keep their clear text until the consumer deletes them.
+  the release repoints their internal `@v5.1.1` refs. Logs already written
+  by earlier runs keep their clear text until the consumer deletes them.
 
 ## [5.2.0] — 2026-10-22
 

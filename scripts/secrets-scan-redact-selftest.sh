@@ -1,37 +1,41 @@
 #!/usr/bin/env bash
 # TIN-8953 self-test: the secrets-scan composite must never print a finding.
 #
-# Anyone with read access to a calling repository can open its job logs, so the
-# "Run gitleaks" step of .github/actions/secrets-scan/action.yml must not write
-# a finding value there. This test reads that step's exact ARGS line, plants
-# random fake tokens in a scratch directory and runs gitleaks with those
-# arguments. The tokens are one GitHub-style token (a default rule) and a
-# primary and auxiliary pair for a composite rule, because gitleaks 8.30.1
-# prints a composite rule's Required field unredacted under --verbose.
+# Anyone with read access to a calling repository can open its job logs, so
+# .github/actions/secrets-scan/action.yml must not write a finding value to
+# the log, a step output, the step summary or a file left on the runner. This
+# test runs the composite's real "Run gitleaks" step script against random
+# fake tokens planted in a scratch directory:
 #
-# It passes only when:
+#   - a GitHub-style token, caught by a default rule,
+#   - a primary and auxiliary pair for a composite rule, because gitleaks
+#     8.30.1 prints a composite rule's Required field unredacted under
+#     --verbose, and
+#   - a .gitleaksignore entry that holds a raw token, because gitleaks 8.30.1
+#     prints a malformed ignore entry whole in a warning.
 #
-#   1. the step runs gitleaks once, with that ARGS line, only appends --config
-#      to it, and removes its report after the scan,
-#   2. the arguments carry --redact and no --verbose,
-#   3. gitleaks reports the planted findings (exit 1, report entries),
-#   4. no 8-character run of any planted token appears in the log or the
-#      report, and
-#   5. a control run with the arguments the step used before this fix
-#      (--verbose, no --redact) does print one, which proves the check in 4
-#      can see a leak.
+# It passes only when the step exits 1 with findings_count=4, no 6-character
+# run of any token appears in the log, the step outputs or the summary, and
+# the step leaves nothing in RUNNER_TEMP. A malformed config must fail the
+# step without printing a token, and a clean tree must pass with a count of
+# 0. A control run with the flags the step used before this fix (--verbose,
+# a JSON report, no --redact) must print every token and report all three
+# rule IDs, which proves the absence checks can see a leak.
 #
-# The scan adds --no-git and --config for the scratch rules. --no-git reads the
-# planted file from the working tree, so the test needs no commit, no signing
-# key and no commit hooks. Gitleaks formats and redacts findings the same way
-# for a directory scan and a history scan.
+# A gitleaks shim adds --no-git, so the step scans the planted file from the
+# working tree. The test then needs no commit, no signing key and no commit
+# hooks. Gitleaks formats findings the same way for a directory scan and a
+# history scan.
+#
+# The real "TruffleHog scan" step script also runs, against a shim that
+# prints a token on stdout and stderr, because a verified result needs a live
+# credential. Static checks cover the rest: the gitleaks call carries
+# --redact and drops the scanner's output, and every direct gitleaks scan in
+# the Justfile carries --redact.
 #
 # The tokens are random at run time, so no token-shaped literal lives in this
-# file. The scans write to files in the scratch directory, and the test prints
-# only verdicts and counts.
-#
-# A static check also requires --redact on every direct gitleaks scan in the
-# Justfile.
+# file. Every scan writes to files in the scratch directory, and the test
+# prints only verdicts and counts.
 #
 # Needs gitleaks 8.30.1 or later, jq and ruby. No network.
 #
@@ -51,6 +55,7 @@ for tool in gitleaks jq ruby; do
     exit 2
   fi
 done
+real_gitleaks="$(command -v gitleaks)"
 
 pass=0
 fail=0
@@ -63,93 +68,41 @@ check() {
     printf 'FAIL %s\n' "$2"
   fi
 }
-
-# How the "Run gitleaks" step uses ARGS, and the ARGS line itself.
-# shellcheck disable=SC2016 # Ruby source, expanded by Ruby, not the shell
-step_report="$(
-  ruby -ryaml -e '
-    doc = YAML.load_file(ARGV[0])
-    step = doc.dig("runs", "steps").find { |s| s["name"] == "Run gitleaks" }
-    abort "no Run gitleaks step" unless step
-    lines = step["run"].lines.map(&:strip).reject { |l| l.empty? || l.start_with?("#") }
-    args = lines.each_index.select { |i| lines[i].start_with?("ARGS=(") }
-    # A gitleaks command: at the start of a line, after env assignments, or
-    # after ; & | ( . An echo that names gitleaks is not a call.
-    calls = lines.each_index.select do |i|
-      lines[i].match?(/\A(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gitleaks(\s|\z)/) ||
-        lines[i].match?(/[;&|(]\s*gitleaks(\s|\z)/)
-    end
-    appends = lines.select { |l| l.start_with?("ARGS+=") }
-    removes = lines.each_index.select { |i| lines[i] == %q{rm -f "$report"} }
-    one = args.length == 1 && calls.length == 1
-    puts "runs_args=#{one && lines[calls.first] == %q{gitleaks "${ARGS[@]}"} && args.first < calls.first}"
-    puts "appends_only_config=#{appends.all? { |l| l.start_with?("ARGS+=(--config ") }}"
-    puts "report_removed=#{one && removes.any? { |i| i > calls.first }}"
-    puts "args_line=#{args.length == 1 ? lines[args.first] : ""}"
-  ' "${action}"
-)"
-field() { printf '%s\n' "${step_report}" | sed -n "s/^$1=//p"; }
-
-check "$(field runs_args)" "Run gitleaks builds one ARGS line and runs gitleaks once with it"
-check "$(field appends_only_config)" "Run gitleaks only appends --config to ARGS"
-check "$(field report_removed)" "Run gitleaks removes its report after the scan"
-args_line="$(field args_line)"
-# shellcheck disable=SC2016 # the literal text of the ARGS line
-if [[ ${args_line} == *'--report-path "$report"'* ]]; then
-  check true "Run gitleaks ARGS writes its report to \"\$report\""
-else
-  check false "Run gitleaks ARGS writes its report to \"\$report\""
-fi
+verdict() { if "$@"; then echo true; else echo false; fi; }
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "${scratch}"' EXIT
-report="${scratch}/report.json"
 
-expand_args() {
-  # shellcheck disable=SC2034 # read by the eval below
-  local report="$1"
-  eval "${args_line}"
-  printf '%s\0' "${ARGS[@]}"
+# The two scan steps' run scripts, exactly as the composite holds them.
+step_script() {
+  ruby -ryaml -e '
+    doc = YAML.load_file(ARGV[0])
+    step = doc.dig("runs", "steps").find { |s| s["name"] == ARGV[1] }
+    abort "no #{ARGV[1]} step" unless step
+    print step["run"]
+  ' "${action}" "$1"
 }
-action_args=()
-if [[ ${args_line} == 'ARGS=('* ]]; then
-  mapfile -d '' action_args < <(expand_args "${report}")
-fi
+step_script "Run gitleaks" >"${scratch}/gitleaks-step.sh"
+step_script "TruffleHog scan" >"${scratch}/trufflehog-step.sh"
 
-has_word() {
-  local want="$1" word
-  shift
-  for word in "$@"; do
-    [[ ${word} == "${want}" || ${word} == "${want}="* ]] && return 0
-  done
-  return 1
-}
-if has_word --redact "${action_args[@]}"; then
-  check true "Run gitleaks ARGS carries --redact"
-else
-  check false "Run gitleaks ARGS carries --redact"
-fi
-if has_word --verbose "${action_args[@]}" || has_word -v "${action_args[@]}"; then
-  check false "Run gitleaks ARGS leaves out --verbose"
-else
-  check true "Run gitleaks ARGS leaves out --verbose"
-fi
+# Active (non-comment) lines of a script.
+active() { grep -v -E '^[[:space:]]*(#|$)' "$1" || true; }
 
-# Every direct gitleaks scan in the Justfile also redacts.
-justfile_scans=0
-justfile_unredacted=0
-while IFS= read -r line; do
-  justfile_scans=$((justfile_scans + 1))
-  read -r -a words <<<"${line}"
-  if ! has_word --redact "${words[@]}"; then
-    justfile_unredacted=$((justfile_unredacted + 1))
-  fi
-done < <(grep -E '(^|[[:space:]])gitleaks[[:space:]]+(detect|git|dir|protect|stdin)([[:space:]]|$)' "${root}/Justfile" || true)
-if [[ ${justfile_scans} -gt 0 && ${justfile_unredacted} -eq 0 ]]; then
-  check true "all ${justfile_scans} Justfile gitleaks scans carry --redact"
-else
-  check false "Justfile gitleaks scans with --redact (${justfile_unredacted} of ${justfile_scans} without)"
-fi
+# Static: one ARGS line with full redaction, one gitleaks call that drops the
+# scanner's own output.
+args_lines="$(active "${scratch}/gitleaks-step.sh" | grep -c -E '^[[:space:]]*ARGS=\(' || true)"
+args_redact="$(active "${scratch}/gitleaks-step.sh" | grep -E '^[[:space:]]*ARGS=\(' | grep -c -E '[[:space:]]--redact(=100)?[[:space:]]' || true)"
+calls="$(active "${scratch}/gitleaks-step.sh" | grep -c -E '(^|[;&|(])[[:space:]]*gitleaks[[:space:]]' || true)"
+# shellcheck disable=SC2016 # the literal text of the call
+dropped="$(active "${scratch}/gitleaks-step.sh" | grep -c -F 'gitleaks "${ARGS[@]}" >/dev/null 2>&1' || true)"
+check "$(verdict test "${args_lines}" -eq 1 -a "${args_redact}" -eq 1)" "Run gitleaks has one ARGS line, with --redact at 100 percent"
+check "$(verdict test "${calls}" -eq 1 -a "${dropped}" -eq 1)" "Run gitleaks calls gitleaks once and drops its stdout and stderr"
+
+# Static: every direct gitleaks scan in the Justfile carries --redact.
+scan_re='(^|[[:space:]])gitleaks[[:space:]]+(detect|git|dir|protect|stdin)([[:space:]]|$)'
+justfile_scans="$(grep -c -E "${scan_re}" "${root}/Justfile" || true)"
+justfile_redacted="$(grep -E "${scan_re}" "${root}/Justfile" | grep -c -E '[[:space:]]--redact(=100)?([[:space:]]|$)' || true)"
+check "$(verdict test "${justfile_scans}" -gt 0 -a "${justfile_scans}" -eq "${justfile_redacted}")" "all ${justfile_scans} Justfile gitleaks scans carry --redact"
 
 # Three random 36-character tokens, drawn at run time.
 pool="$(head -c 8192 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9')"
@@ -157,18 +110,16 @@ if [[ ${#pool} -lt 108 ]]; then
   echo "ERROR: could not draw enough random alphanumerics" >&2
   exit 2
 fi
-token_gh="${pool:0:36}"
-token_primary="${pool:36:36}"
-token_aux="${pool:72:36}"
+printf '%s\n' "${pool:0:36}" "${pool:36:36}" "${pool:72:36}" >"${scratch}/tokens.txt"
 unset pool
 
-# Every 8-character run of each token, so a truncated print still matches.
-windows="${scratch}/windows.txt"
-for token in "${token_gh}" "${token_primary}" "${token_aux}"; do
-  for ((i = 0; i + 8 <= ${#token}; i++)); do
-    printf '%s\n' "${token:i:8}"
+# Every 6-character run of each token, so a truncated print still matches.
+while IFS= read -r token; do
+  for ((i = 0; i + 6 <= ${#token}; i++)); do
+    printf '%s\n' "${token:i:6}"
   done
-done >"${windows}"
+done <"${scratch}/tokens.txt" >"${scratch}/windows.txt"
+unset token
 
 cat >"${scratch}/rules.toml" <<'TOML'
 title = "secrets-scan redact self-test rules"
@@ -192,73 +143,153 @@ description = "Self-test composite rule, auxiliary part"
 regex = '''selftestaux_[A-Za-z0-9]{36}'''
 keywords = ["selftestaux_"]
 TOML
+printf '[[rules]\nid = \n' >"${scratch}/broken.toml"
 
 tree="${scratch}/tree"
-mkdir -p "${tree}"
+mkdir -p "${tree}" "${scratch}/clean"
 {
-  printf 'api_token = "ghp_%s"\n' "${token_gh}"
-  printf 'primary = "selftestprimary_%s"\n' "${token_primary}"
-  printf 'aux = "selftestaux_%s"\n' "${token_aux}"
-} >"${tree}/settings.txt"
-unset token token_gh token_primary token_aux
+  IFS= read -r t1
+  IFS= read -r t2
+  IFS= read -r t3
+  printf 'api_token = "ghp_%s"\n' "${t1}" >"${tree}/settings.txt"
+  printf 'primary = "selftestprimary_%s"\n' "${t2}" >>"${tree}/settings.txt"
+  printf 'aux = "selftestaux_%s"\n' "${t3}" >>"${tree}/settings.txt"
+  printf 'ghp_%s\n' "${t1}" >"${tree}/.gitleaksignore"
+} <"${scratch}/tokens.txt"
+unset t1 t2 t3
 
-# run_scan <label> <args...>: runs gitleaks in the scratch tree and writes its
-# combined output to ${scratch}/<label>.out. Returns the gitleaks exit code.
-run_scan() {
-  local label="$1"
-  shift
-  local rc=0
-  (cd "${tree}" && gitleaks "$@") >"${scratch}/${label}.out" 2>&1 || rc=$?
+# A gitleaks shim on PATH that adds --no-git, so the step scans the tree.
+mkdir -p "${scratch}/shim"
+printf '#!/usr/bin/env bash\nexec %q "$@" --no-git\n' "${real_gitleaks}" >"${scratch}/shim/gitleaks"
+chmod 0755 "${scratch}/shim/gitleaks"
+
+# run_step <label> <dir> <config>: runs the real Run gitleaks script in <dir>
+# with the config expression set to <config>, the way a runner does
+# (bash -e -o pipefail). Writes <label>.log, <label>.out and <label>.sum, and
+# uses <label>.tmp as RUNNER_TEMP. Returns the step's exit code.
+run_step() {
+  local label="$1" dir="$2" config="$3" rc=0
+  local script="${scratch}/${label}.sh"
+  # shellcheck disable=SC2016 # Ruby source and a literal Actions expression
+  ruby -e 'print STDIN.read.gsub("${{ steps.cfg.outputs.config }}", ARGV[0])' "${config}" \
+    <"${scratch}/gitleaks-step.sh" >"${script}"
+  # shellcheck disable=SC2016 # a literal Actions expression marker
+  if grep -q -F '${{' "${script}"; then
+    echo "ERROR: unrendered expression left in the Run gitleaks step" >&2
+    exit 2
+  fi
+  mkdir -p "${scratch}/${label}.tmp"
+  : >"${scratch}/${label}.out"
+  : >"${scratch}/${label}.sum"
+  (
+    cd "${dir}"
+    env PATH="${scratch}/shim:${PATH}" RUNNER_TEMP="${scratch}/${label}.tmp" \
+      GITHUB_OUTPUT="${scratch}/${label}.out" GITHUB_STEP_SUMMARY="${scratch}/${label}.sum" \
+      bash --noprofile --norc -e -o pipefail "${script}"
+  ) >"${scratch}/${label}.log" 2>&1 || rc=$?
   return "${rc}"
 }
-leaks() { grep -F -q -f "${windows}" "$1"; }
+no_token_in() {
+  local f
+  for f in "$@"; do
+    if grep -F -q -f "${scratch}/windows.txt" "${f}"; then
+      return 1
+    fi
+  done
+  return 0
+}
+empty_dir() { [[ -z "$(ls -A "$1")" ]]; }
 
+# Findings: exit 1, count 3, nothing printed or left behind.
 rc=0
-run_scan redacted "${action_args[@]}" --no-git --config "${scratch}/rules.toml" || rc=$?
+run_step leaks "${tree}" "${scratch}/rules.toml" || rc=$?
+check "$(verdict test "${rc}" -eq 1)" "step exits 1 on the planted findings (got ${rc})"
+# 4 findings: the three tokens in settings.txt and the raw token that the
+# ignore file itself holds, which a working-tree scan reads as a file.
+got="$(sed -n 's/^findings_count=//p' "${scratch}/leaks.out")"
+check "$(verdict test "${got}" = 4)" "step outputs findings_count=4 (got ${got:-none})"
+check "$(verdict grep -q 'withheld' "${scratch}/leaks.log")" "step log says the values are withheld"
+check "$(verdict no_token_in "${scratch}/leaks.log" "${scratch}/leaks.out" "${scratch}/leaks.sum")" "log, outputs and summary hold no run of a planted token"
+check "$(verdict empty_dir "${scratch}/leaks.tmp")" "step leaves nothing in RUNNER_TEMP"
 
-if [[ ${rc} -eq 1 ]]; then
-  check true "gitleaks exits 1 on the planted findings"
+# Scan error: a malformed config fails the step and prints no token.
+rc=0
+run_step broken "${tree}" "${scratch}/broken.toml" || rc=$?
+check "$(verdict test "${rc}" -ne 0)" "a malformed config fails the step (exit ${rc})"
+check "$(verdict grep -q '::error::gitleaks exited' "${scratch}/broken.log")" "a scan error is reported as an error"
+check "$(verdict no_token_in "${scratch}/broken.log" "${scratch}/broken.out" "${scratch}/broken.sum")" "a scan error prints no run of a planted token"
+check "$(verdict empty_dir "${scratch}/broken.tmp")" "a scan error leaves nothing in RUNNER_TEMP"
+
+# Clean tree: exit 0, count 0.
+rc=0
+run_step clean "${scratch}/clean" "${scratch}/rules.toml" || rc=$?
+check "$(verdict test "${rc}" -eq 0)" "a clean tree passes (exit ${rc})"
+check "$(verdict grep -q -x 'findings_count=0' "${scratch}/clean.out")" "a clean tree outputs findings_count=0"
+
+# TruffleHog: a shim stands in for the scanner, since a verified result needs
+# a live credential. It prints a token in a JSON result on stdout and in a log
+# line on stderr, then exits with the status under test. The real TruffleHog
+# scan step must report the count and the status and print no token.
+mkdir -p "${scratch}/th-shim"
+cat >"${scratch}/th-shim/trufflehog" <<'SHIM'
+#!/usr/bin/env bash
+token="$(head -n 1 "${SHIM_TOKENS}")"
+if [[ ${SHIM_RC} == 183 ]]; then printf '{"Raw":"%s"}\n' "${token}"; fi
+printf 'level=info found %s\n' "${token}" >&2
+exit "${SHIM_RC}"
+SHIM
+chmod 0755 "${scratch}/th-shim/trufflehog"
+# shellcheck disable=SC2016 # Ruby source and a literal Actions expression
+ruby -e 'print STDIN.read.gsub("${{ inputs.trufflehog-args }}", "--only-verified")' \
+  <"${scratch}/trufflehog-step.sh" >"${scratch}/th.sh"
+# run_th <label> <shim status>: runs the real TruffleHog scan script.
+run_th() {
+  local rc=0
+  (
+    cd "${tree}"
+    env PATH="${scratch}/th-shim:${PATH}" SHIM_RC="$2" SHIM_TOKENS="${scratch}/tokens.txt" \
+      GITHUB_WORKSPACE="${tree}" \
+      bash --noprofile --norc -e -o pipefail "${scratch}/th.sh"
+  ) >"${scratch}/$1.log" 2>&1 || rc=$?
+  return "${rc}"
+}
+rc=0
+run_th th-found 183 || rc=$?
+check "$(verdict test "${rc}" -eq 1)" "TruffleHog results fail the step (exit ${rc})"
+check "$(verdict grep -q 'reported 1 result' "${scratch}/th-found.log")" "TruffleHog step reports the result count"
+check "$(verdict no_token_in "${scratch}/th-found.log")" "TruffleHog step prints no run of a planted token"
+rc=0
+run_th th-clean 0 || rc=$?
+check "$(verdict test "${rc}" -eq 0)" "TruffleHog with no results passes (exit ${rc})"
+rc=0
+run_th th-error 2 || rc=$?
+check "$(verdict test "${rc}" -eq 2)" "a TruffleHog error keeps its exit status (exit ${rc})"
+check "$(verdict no_token_in "${scratch}/th-error.log")" "a TruffleHog error prints no run of a planted token"
+# Control: the step's old command line prints the shim's token.
+(cd "${tree}" && env PATH="${scratch}/th-shim:${PATH}" SHIM_RC=183 SHIM_TOKENS="${scratch}/tokens.txt" \
+  trufflehog --no-update git "file://${tree}" --only-verified --fail) >"${scratch}/th-control.log" 2>&1 || true
+if no_token_in "${scratch}/th-control.log"; then
+  check false "control TruffleHog run with the old command line prints the token"
 else
-  check false "gitleaks exits 1 on the planted findings (got ${rc})"
-fi
-count="$(jq 'length' "${report}" 2>/dev/null || echo 0)"
-if [[ ${count} -ge 2 ]]; then
-  check true "report holds ${count} findings"
-else
-  check false "report holds the planted findings (got ${count})"
-fi
-if grep -q 'leaks found' "${scratch}/redacted.out"; then
-  check true "log output reports the leak count"
-else
-  check false "log output reports the leak count"
-fi
-if leaks "${scratch}/redacted.out"; then
-  check false "log output holds no run of a planted token"
-else
-  check true "log output holds no run of a planted token"
-fi
-if [[ -f ${report} ]] && ! leaks "${report}"; then
-  check true "report holds no run of a planted token"
-else
-  check false "report holds no run of a planted token"
+  check true "control TruffleHog run with the old command line prints the token"
 fi
 
-# Control: the arguments the step used before TIN-8953 must leak, or the two
-# absence checks above prove nothing.
-control_args=()
-for word in "${action_args[@]}"; do
-  case "${word}" in
-    --redact | --redact=*) ;;
-    "${report}") control_args+=("${scratch}/control-report.json") ;;
-    *) control_args+=("${word}") ;;
-  esac
-done
-run_scan control "${control_args[@]}" --verbose --no-git --config "${scratch}/rules.toml" || true
-if leaks "${scratch}/control.out"; then
-  check true "control run with --verbose and no --redact prints a planted token"
-else
-  check false "control run with --verbose and no --redact prints a planted token"
-fi
+# Control: the flags the step used before TIN-8953 must print every token and
+# report all three rules, or the absence checks above prove nothing.
+(cd "${tree}" && "${real_gitleaks}" detect --source . --verbose --report-format json \
+  --report-path "${scratch}/control.json" --exit-code 1 --no-git \
+  --config "${scratch}/rules.toml") >"${scratch}/control.log" 2>&1 || true
+printed=0
+while IFS= read -r token; do
+  if grep -F -q -- "${token}" "${scratch}/control.log"; then
+    printed=$((printed + 1))
+  fi
+done <"${scratch}/tokens.txt"
+check "$(verdict test "${printed}" -eq 3)" "control run with the old flags prints all 3 planted tokens"
+control_count="$(jq 'length' "${scratch}/control.json" 2>/dev/null || echo 0)"
+check "$(verdict test "${control_count}" = "${got}")" "control report count matches the step count (${control_count})"
+rules="$(jq -r '[.[].RuleID] | unique | join(",")' "${scratch}/control.json" 2>/dev/null || true)"
+check "$(verdict test "${rules}" = "github-pat,selftest-aux,selftest-primary")" "control report names each planted rule (${rules})"
 
 printf '\n%d passed, %d failed\n' "${pass}" "${fail}"
 [[ ${fail} -eq 0 ]]

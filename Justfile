@@ -167,10 +167,10 @@ manifest-validate-selftest:
 secrets-scan-dir:
     cd {{ root }} && gitleaks dir --config .gitleaks.toml --redact --verbose .
 
-# Prove the secrets-scan composite prints no finding: plant random fake tokens,
-# a composite rule pair among them, run gitleaks with the composite's exact
-# ARGS and require a log and report with no run of a token, plus a control run
-# with the old flags that leaks. TIN-8953.
+# Prove the secrets-scan composite prints no finding: run its real gitleaks
+# and TruffleHog step scripts against random fake tokens and require no run of
+# a token in any log, output or summary, plus control runs of the old command
+# lines that leak. TIN-8953.
 secrets-scan-redact-selftest:
     cd {{ root }} && bash scripts/secrets-scan-redact-selftest.sh
 
