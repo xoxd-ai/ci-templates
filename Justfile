@@ -9,7 +9,7 @@ _default:
     @just --list --unsorted
 
 # Run all repository-local validation.
-check: yaml-parse json-parse vendored-schema-provenance-check repo-manifest-validate manifest-validate-selftest internal-refs-check js-bazel-runner-contract-check rust-bazel-application-contract-check flywheel-reapi-proof-contract-check restricted-workflow-contract-check runner-group-contract-selftest runner-group-contract-check required-gate-contract-selftest required-gate-contract-check repo-role-census-contract-selftest repo-role-census-contract-check endpoint-free-check ci-cached-endpoint-free-check cache-backed-optin-contract-check cache-contract-selftest secrets-scan-dir lint-runs-on-selftest lint-runs-on-check no-hosted-runners-selftest no-hosted-runners-check
+check: yaml-parse json-parse vendored-schema-provenance-check repo-manifest-validate manifest-validate-selftest internal-refs-check js-bazel-runner-contract-check rust-bazel-application-contract-check flywheel-reapi-proof-contract-check restricted-workflow-contract-check runner-group-contract-selftest runner-group-contract-check required-gate-contract-selftest required-gate-contract-check repo-role-census-contract-selftest repo-role-census-contract-check endpoint-free-check ci-cached-endpoint-free-check cache-backed-optin-contract-check cache-contract-selftest secrets-scan-dir secrets-scan-redact-selftest lint-runs-on-selftest lint-runs-on-check no-hosted-runners-selftest no-hosted-runners-check
     @echo "ci-templates checks passed."
 
 # Parse all GitHub workflow/action YAML with Ruby's stdlib YAML parser.
@@ -166,6 +166,13 @@ manifest-validate-selftest:
 # Scan current files for secrets.
 secrets-scan-dir:
     cd {{ root }} && gitleaks dir --config .gitleaks.toml --redact --verbose .
+
+# Prove the secrets-scan composite prints no finding: plant a random fake
+# token in a scratch repository, run gitleaks with the composite's exact ARGS
+# and require REDACTED output, plus a control run that leaks without --redact.
+# TIN-8953.
+secrets-scan-redact-selftest:
+    cd {{ root }} && bash scripts/secrets-scan-redact-selftest.sh
 
 # Scan git history for secrets.
 secrets-scan:

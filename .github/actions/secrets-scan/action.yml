@@ -132,7 +132,13 @@ runs:
       run: |
         set +e
         report="${RUNNER_TEMP:-/tmp}/gitleaks-report.json"
-        ARGS=(detect --source . --verbose --report-format json --report-path "$report" --exit-code 1)
+        # --redact replaces each finding's secret, match and line with
+        # REDACTED in the job log and in the report. --verbose prints every
+        # finding, and job logs are readable by anyone with read access to
+        # the calling repository, so the scan must never print a value.
+        # scripts/secrets-scan-redact-selftest.sh plants a fake finding and
+        # runs this ARGS line to prove it (TIN-8953).
+        ARGS=(detect --source . --verbose --redact --report-format json --report-path "$report" --exit-code 1)
         if [ -n "${{ steps.cfg.outputs.config }}" ]; then
           ARGS+=(--config "${{ steps.cfg.outputs.config }}")
         fi

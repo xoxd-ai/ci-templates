@@ -23,6 +23,25 @@ Versioning: [SemVer 2.0](https://semver.org/).
   follows the new flag. The `restricted-workflow-contract.rb` legacy
   `spoke-ci.yml` digest is re-recorded.
 
+### Security
+
+- **TIN-8953 `secrets-scan` redacts gitleaks output.** The `Run gitleaks`
+  step ran `gitleaks detect --verbose` without `--redact`, so every finding
+  in a consumer's git history printed in clear text in the job log, which
+  anyone with read access to the calling repository can open. The step now
+  passes `--redact`, and gitleaks writes `REDACTED` for each secret, match
+  and line in the log and in the JSON report. The finding count, the exit
+  code and the step summary are unchanged. The new
+  `scripts/secrets-scan-redact-selftest.sh` (`just
+  secrets-scan-redact-selftest`, part of `just check`) reads the step's exact
+  `ARGS` line, plants a random fake token in a scratch repository and
+  requires a redacted log and report. Its control run without `--redact` must
+  leak the token, so the test can see a leak. It also requires `--redact` on
+  every direct gitleaks scan in the Justfile. The
+  `restricted-workflow-contract.rb` scanner document digest is re-recorded.
+  Logs already written by earlier runs keep their clear text until the
+  consumer deletes them.
+
 ## [5.2.0] — 2026-10-22
 
 ### Added

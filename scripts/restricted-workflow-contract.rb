@@ -26,7 +26,10 @@ IMMUTABLE_RELEASE = "v5.1.1"
 LEGACY_FLOATING_MAJOR = "v3"
 CHECKOUT_SHA = "d23441a48e516b6c34aea4fa41551a30e30af803"
 DETERMINATE_NIX_SHA = "61cbfe2efc2d4e7a8a6d56967c3c1058e846c858"
-EXPECTED_SCANNER_DOCUMENT_SHA256 = "82d33165acfe0864388cc4aba88b34f3b378002768f91bdf78680235fdf9f3e5"
+# Re-recorded for TIN-8953: the Run gitleaks step passes --redact, so a finding
+# prints as REDACTED in the job log and the report. The install steps and the
+# step list are unchanged. Previously 82d33165… (TIN-3900, gitleaks 8.30.1).
+EXPECTED_SCANNER_DOCUMENT_SHA256 = "78fede451da1b916b4661f1550488c982fc9f73d6250ddc5f1cbeabcd2674a1a"
 EXPECTED_SCANNER_STEP_NAMES = [
   "Install TruffleHog",
   "TruffleHog scan",
