@@ -42,14 +42,15 @@ Versioning: [SemVer 2.0](https://semver.org/).
   raw value. Its stderr is counted for error lines as it streams and is not
   kept, so a source error shows as a warning. Verified results still fail
   the step. The config notice and the summary no longer echo the config
-  path. `Resolve gitleaks config` reads its inputs from the environment and
-  outputs only `found=true` or `found=false`, and `Run gitleaks` resolves
-  the path itself the same way, so a directory name matched by a wildcard in
-  `extra_paths` never reaches a step output, and a path is never run as
-  shell code. Wildcards and multi-line `extra_paths` work as before, and a
-  caller's own `GITLEAKS_CONFIG` still applies when no config resolves. The
-  `config` output of that step is gone. It was internal to the composite.
-  `--json` is added to TruffleHog only when `trufflehog-args` lacks it.
+  path. `Resolve gitleaks config` outputs only `found=true` or
+  `found=false`, and `Run gitleaks` resolves the path itself, so a directory
+  name matched by a wildcard in `extra_paths` never reaches a step output
+  and is never put back into script text. `extra_paths` and
+  `gitleaks-config` expand exactly as before. Each scan step turns tracing
+  off first, so inherited `xtrace` prints no expanded path. A caller's own
+  `GITLEAKS_CONFIG` still applies when no config resolves. The `config`
+  output of that step is gone. It was internal to the composite. `--json` is
+  added to TruffleHog only when `trufflehog-args` lacks it.
   To read findings, run the scanners in a local checkout. The new
   `scripts/secrets-scan-redact-selftest.sh` (`just
   secrets-scan-redact-selftest`, part of `just check`) runs both real step
