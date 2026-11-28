@@ -39,16 +39,18 @@ Versioning: [SemVer 2.0](https://semver.org/).
   Findings still exit 1. A scan error now sets `findings_count` to 0 and
   keeps its own non-zero exit. The `TruffleHog scan` step counts its JSON
   results on a pipe, because TruffleHog prints each verified result with its
-  raw value. Its stderr goes to a work file that is counted for error lines
-  and removed, so a source error shows as a warning. Verified results still
-  fail the step. The config notice and the summary no longer echo the config
-  path. `just secrets-scan-dir` drops `--verbose`.
+  raw value. Its stderr is counted for error lines as it streams and is not
+  kept, so a source error shows as a warning. Verified results still fail
+  the step. The config notice and the summary no longer echo the config
+  path. `just secrets-scan-dir`, part of `just check`, withholds the
+  scanner's output and prints its exit status.
   To read findings, run the scanners in a local checkout. The new
   `scripts/secrets-scan-redact-selftest.sh` (`just
   secrets-scan-redact-selftest`, part of `just check`) runs both real step
   scripts against random fake tokens: a default-rule token, a composite rule
   pair and a raw token in `.gitleaksignore` for gitleaks, and a shim that
-  prints a token for TruffleHog. It requires the right exit codes and counts,
+  prints a token for TruffleHog and refuses a call without `--fail` and
+  `--json`. It requires the right exit codes and counts,
   no 6-character run of a token in any log, output or summary, and nothing
   left in `RUNNER_TEMP`. Control runs with the old command lines must leak,
   so the test can see a leak. The `restricted-workflow-contract.rb` scanner

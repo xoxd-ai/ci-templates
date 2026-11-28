@@ -103,6 +103,30 @@ scan_re='(^|[[:space:]])gitleaks[[:space:]]+(detect|git|dir|protect|stdin)([[:sp
 justfile_scans="$(grep -c -E "${scan_re}" "${root}/Justfile" || true)"
 justfile_redacted="$(grep -E "${scan_re}" "${root}/Justfile" | grep -c -E '[[:space:]]--redact(=100)?([[:space:]]|$)' || true)"
 check "$(verdict test "${justfile_scans}" -gt 0 -a "${justfile_scans}" -eq "${justfile_redacted}")" "all ${justfile_scans} Justfile gitleaks scans carry --redact"
+# Static: a gitleaks scan in a recipe that `just check` runs withholds the
+# scanner's output, since that log may be read by others.
+# shellcheck disable=SC2016 # Ruby source
+check_scans="$(
+  ruby -e '
+    deps = []
+    recipe = nil
+    bad = 0
+    total = 0
+    lines = File.readlines(ARGV[0])
+    lines.each { |l| deps = l.split(":", 2)[1].split if l.start_with?("check:") }
+    lines.each do |l|
+      if l =~ /\A([A-Za-z0-9_-]+)\s*:/
+        recipe = $1
+      elsif deps.include?(recipe) && l =~ /(\A|\s)gitleaks\s+(detect|git|dir|protect|stdin)(\s|\z)/
+        total += 1
+        bad += 1 unless l.include?(">/dev/null 2>&1")
+      end
+    end
+    puts "#{total} #{bad}"
+  ' "${root}/Justfile"
+)"
+read -r check_total check_bad <<<"${check_scans}"
+check "$(verdict test "${check_total}" -gt 0 -a "${check_bad}" -eq 0)" "all ${check_total} gitleaks scans under just check withhold the scanner output"
 
 # Three random 36-character tokens, drawn at run time.
 pool="$(head -c 8192 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9')"
@@ -237,6 +261,10 @@ check "$(verdict empty_dir "${scratch}/clean.tmp")" "a clean tree leaves nothing
 mkdir -p "${scratch}/th-shim"
 cat >"${scratch}/th-shim/trufflehog" <<'SHIM'
 #!/usr/bin/env bash
+# The step must ask for --fail and --json, or the shim refuses with 99.
+# SHIM_LAX lets the control run use the old command line.
+args=" $* "
+if [[ -z ${SHIM_LAX:-} && (${args} != *" --fail "* || ${args} != *" --json "*) ]]; then exit 99; fi
 token="$(head -n 1 "${SHIM_TOKENS}")"
 if [[ ${SHIM_RC} == 183 ]]; then printf '{"Raw":"%s"}\n' "${token}"; fi
 printf 'level=info found %s\n' "${token}" >&2
@@ -288,7 +316,7 @@ run_th th-error 2 || rc=$?
 check "$(verdict test "${rc}" -eq 2)" "a TruffleHog error keeps its exit status (exit ${rc})"
 check "$(verdict th_clean th-error)" "a TruffleHog error leaves no run of a token and nothing in RUNNER_TEMP"
 # Control: the step's old command line prints the shim's token.
-(cd "${tree}" && env PATH="${scratch}/th-shim:${PATH}" SHIM_RC=183 SHIM_TOKENS="${scratch}/tokens.txt" \
+(cd "${tree}" && env PATH="${scratch}/th-shim:${PATH}" SHIM_RC=183 SHIM_LAX=1 SHIM_TOKENS="${scratch}/tokens.txt" \
   trufflehog --no-update git "file://${tree}" --only-verified --fail) >"${scratch}/th-control.log" 2>&1 || true
 if no_token_in "${scratch}/th-control.log"; then
   check false "control TruffleHog run with the old command line prints the token"
