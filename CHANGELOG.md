@@ -42,7 +42,9 @@ Versioning: [SemVer 2.0](https://semver.org/).
   raw value. Its stderr is counted for error lines as it streams and is not
   kept, so a source error shows as a warning. Verified results still fail
   the step. The config notice and the summary no longer echo the config
-  path. `just secrets-scan-dir`, part of `just check`, withholds the
+  path. `Resolve gitleaks config` reads its inputs from the environment and
+  splits `extra_paths` on whitespace without wildcard expansion, so a
+  wildcard no longer matches directories. `just secrets-scan-dir`, part of `just check`, withholds the
   scanner's output and prints its exit status.
   To read findings, run the scanners in a local checkout. The new
   `scripts/secrets-scan-redact-selftest.sh` (`just
