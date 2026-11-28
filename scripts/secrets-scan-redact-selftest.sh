@@ -422,7 +422,7 @@ TRACE=1
 run_th th-found 183 || rc=$?
 TRACE=""
 check "$(verdict test "${rc}" -eq 1)" "TruffleHog results fail the step (exit ${rc})"
-check "$(verdict grep -q 'reported verified results' "${scratch}/th-found.log")" "TruffleHog step reports that results were found"
+check "$(verdict grep -q 'TruffleHog reported findings' "${scratch}/th-found.log")" "TruffleHog step reports that results were found"
 check "$(verdict th_clean th-found)" "TruffleHog results leave no run of a token and nothing in RUNNER_TEMP"
 rc=0
 run_th th-none 0 || rc=$?
@@ -457,6 +457,12 @@ rc=0
 run_th th-once 0 "" "" '--max-depth "$((SHIM_DEPTH--))"' || rc=$?
 check "$(verdict test "${rc}" -eq 0)" "trufflehog-args expands once (exit ${rc})"
 check "$(verdict th_clean th-once)" "trufflehog-args expanding once leaves no run of a token and nothing in RUNNER_TEMP"
+# A YAML block scalar leaves a trailing newline in trufflehog-args, which
+# ends the scanner command early. Its output must stay inside the group.
+rc=0
+run_th th-newline 183 error "" $'--only-verified\n' || rc=$?
+check "$(verdict test "${rc}" -ne 0)" "trufflehog-args with a trailing newline fails the step (exit ${rc})"
+check "$(verdict th_clean th-newline)" "trufflehog-args with a trailing newline prints nothing and leaves nothing"
 
 # Resolver: it reports only whether a config exists, so a wildcard that
 # matches a directory named with a token prints nothing.

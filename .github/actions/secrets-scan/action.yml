@@ -83,12 +83,15 @@ runs:
         # log or a file. The status and error-count lines start with a
         # newline, so a scanner killed mid-line cannot hide them, and a
         # missing status fails the step. trufflehog-args expands once, as
-        # before, and tracing is off.
+        # before, and tracing is off. The redirections wrap a group, so a
+        # trailing newline in trufflehog-args cannot split the command out
+        # of them.
         set +e
         tally="$(
           {
-            trufflehog --no-update git "file://${GITHUB_WORKSPACE:-$PWD}" ${{ inputs.trufflehog-args }} --fail \
-              2> >(awk '/(^|[[:space:]])error([[:space:]]|$)|"level":"error"/ { e++ } END { printf "\ntrufflehog_errors=%d\n", e }') >/dev/null
+            {
+              trufflehog --no-update git "file://${GITHUB_WORKSPACE:-$PWD}" ${{ inputs.trufflehog-args }} --fail
+            } 2> >(awk '/(^|[[:space:]])error([[:space:]]|$)|"level":"error"/ { e++ } END { printf "\ntrufflehog_errors=%d\n", e }') >/dev/null
             printf '\ntrufflehog_rc=%s\n' "$?"
           } | awk '/^trufflehog_rc=[0-9]+$/ { rc = substr($0, 15) } /^trufflehog_errors=[0-9]+$/ { e = substr($0, 19) } END { printf "%s %d\n", (rc == "" ? "missing" : rc), e }'
         )"
@@ -103,7 +106,7 @@ runs:
             fi
             ;;
           183)
-            echo "::error::TruffleHog reported verified results. Their values are withheld from this log; run TruffleHog in a local checkout to read them."
+            echo "::error::TruffleHog reported findings. Their values are withheld from this log; run TruffleHog in a local checkout to read them."
             exit 1
             ;;
           *)
