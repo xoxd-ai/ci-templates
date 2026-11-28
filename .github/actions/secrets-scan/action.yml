@@ -173,6 +173,8 @@ runs:
     - name: Run gitleaks
       id: gitleaks
       shell: bash
+      env:
+        GITLEAKS_CONFIG: ${{ steps.cfg.outputs.config }}
       run: |
         # No finding value may reach the job log, a step output, the summary
         # or a file left on the runner: anyone with read access to the
@@ -184,7 +186,8 @@ runs:
         # unredacted. --redact stays as a second guard. Exit 3 means
         # findings; any other non-zero exit is a scan error.
         # scripts/secrets-scan-redact-selftest.sh runs this step against
-        # planted fake tokens to prove it.
+        # planted fake tokens to prove it. The config path arrives through
+        # env, never as script text, so a path is never run as shell code.
         work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gitleaks.XXXXXX")"
         trap 'rm -rf "$work"' EXIT
         trap 'exit 143' TERM INT HUP
@@ -192,8 +195,8 @@ runs:
         report="$work/count.txt"
         printf '%s\n' '{{ len . }}' > "$template"
         ARGS=(detect --source . --redact --report-format template --report-template "$template" --report-path "$report" --exit-code 3)
-        if [ -n "${{ steps.cfg.outputs.config }}" ]; then
-          ARGS+=(--config "${{ steps.cfg.outputs.config }}")
+        if [ -n "$GITLEAKS_CONFIG" ]; then
+          ARGS+=(--config "$GITLEAKS_CONFIG")
         fi
         set +e
         gitleaks "${ARGS[@]}" >/dev/null 2>&1
@@ -227,7 +230,7 @@ runs:
           echo "## Secrets scan"
           echo ""
           echo "- gitleaks findings: **$count**"
-          if [ -n "${{ steps.cfg.outputs.config }}" ]; then
+          if [ -n "$GITLEAKS_CONFIG" ]; then
             echo "- config: repository file"
           fi
         } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

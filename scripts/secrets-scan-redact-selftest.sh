@@ -98,6 +98,12 @@ calls="$(active "${scratch}/gitleaks-step.sh" | grep -c -E '(^|[;&|(])[[:space:]
 dropped="$(active "${scratch}/gitleaks-step.sh" | grep -c -F 'gitleaks "${ARGS[@]}" >/dev/null 2>&1' || true)"
 check "$(verdict test "${args_lines}" -eq 1 -a "${args_redact}" -eq 1)" "Run gitleaks has one ARGS line, with --redact at 100 percent"
 check "$(verdict test "${calls}" -eq 1 -a "${dropped}" -eq 1)" "Run gitleaks calls gitleaks once and drops its stdout and stderr"
+# shellcheck disable=SC2016 # a literal Actions expression marker
+if grep -q -F '${{' "${scratch}/gitleaks-step.sh"; then
+  check false "Run gitleaks reads the config path from env, not from an expression"
+else
+  check true "Run gitleaks reads the config path from env, not from an expression"
+fi
 
 # Static: every direct gitleaks scan in the Justfile carries --redact.
 scan_re='(^|[[:space:]])gitleaks[[:space:]]+(detect|git|dir|protect|stdin)([[:space:]]|$)'
@@ -189,20 +195,11 @@ printf '#!/usr/bin/env bash\nexec %q "$@" --no-git\n' "${real_gitleaks}" >"${scr
 chmod 0755 "${scratch}/shim/gitleaks"
 
 # run_step <label> <dir> <config>: runs the real Run gitleaks script in <dir>
-# with the config expression set to <config>, the way a runner does
+# with GITLEAKS_CONFIG set to <config>, the way a runner does
 # (bash -e -o pipefail). Writes <label>.log, <label>.out and <label>.sum, and
 # uses <label>.tmp as RUNNER_TEMP. Returns the step's exit code.
 run_step() {
   local label="$1" dir="$2" config="$3" rc=0
-  local script="${scratch}/${label}.sh"
-  # shellcheck disable=SC2016 # Ruby source and a literal Actions expression
-  ruby -e 'print STDIN.read.gsub("${{ steps.cfg.outputs.config }}", ARGV[0])' "${config}" \
-    <"${scratch}/gitleaks-step.sh" >"${script}"
-  # shellcheck disable=SC2016 # a literal Actions expression marker
-  if grep -q -F '${{' "${script}"; then
-    echo "ERROR: unrendered expression left in the Run gitleaks step" >&2
-    exit 2
-  fi
   mkdir -p "${scratch}/${label}.tmp"
   : >"${scratch}/${label}.out"
   : >"${scratch}/${label}.sum"
@@ -210,7 +207,8 @@ run_step() {
     cd "${dir}"
     env PATH="${scratch}/shim:${PATH}" RUNNER_TEMP="${scratch}/${label}.tmp" \
       GITHUB_OUTPUT="${scratch}/${label}.out" GITHUB_STEP_SUMMARY="${scratch}/${label}.sum" \
-      bash --noprofile --norc -e -o pipefail "${script}"
+      GITLEAKS_CONFIG="${config}" \
+      bash --noprofile --norc -e -o pipefail "${scratch}/gitleaks-step.sh"
   ) >"${scratch}/${label}.log" 2>&1 || rc=$?
   return "${rc}"
 }
@@ -246,6 +244,13 @@ check "$(verdict test "${rc}" -ne 0)" "a malformed config fails the step (exit $
 check "$(verdict grep -q '::error::gitleaks exited' "${scratch}/broken.log")" "a scan error is reported as an error"
 check "$(verdict no_token_in "${scratch}/broken.log" "${scratch}/broken.out" "${scratch}/broken.sum")" "a scan error prints no run of a planted token"
 check "$(verdict empty_dir "${scratch}/broken.tmp")" "a scan error leaves nothing in RUNNER_TEMP"
+
+# A config path holding shell substitution text is data, not code.
+rc=0
+# shellcheck disable=SC2016 # literal substitution text under test
+run_step subst "${tree}" '$(cat settings.txt >&2).toml' || rc=$?
+check "$(verdict test "${rc}" -ne 0)" "a config path with substitution text fails as a missing file (exit ${rc})"
+check "$(verdict no_token_in "${scratch}/subst.log" "${scratch}/subst.out" "${scratch}/subst.sum")" "a config path with substitution text prints no run of a planted token"
 
 # Clean tree: exit 0, count 0.
 rc=0
@@ -336,10 +341,11 @@ unset token_dir
 run_resolve() {
   local rc=0
   : >"${scratch}/$1.out"
+  : >"${scratch}/$1.sum"
   (
     cd "${work_tree}"
     env GITLEAKS_CONFIG_INPUT=.gitleaks.toml EXTRA_PATHS_INPUT="$2" \
-      GITHUB_OUTPUT="${scratch}/$1.out" \
+      GITHUB_OUTPUT="${scratch}/$1.out" GITHUB_STEP_SUMMARY="${scratch}/$1.sum" \
       bash --noprofile --norc -e -o pipefail "${scratch}/resolve-step.sh"
   ) >"${scratch}/$1.log" 2>&1 || rc=$?
   return "${rc}"
@@ -353,11 +359,13 @@ fi
 rc=0
 run_resolve resolve-glob '*' || rc=$?
 check "$(verdict test "${rc}" -eq 0)" "resolver with a wildcard exits 0 (exit ${rc})"
-check "$(verdict grep -q -x 'config=' "${scratch}/resolve-glob.out")" "resolver takes a wildcard literally and selects no config"
-check "$(verdict no_token_in "${scratch}/resolve-glob.log" "${scratch}/resolve-glob.out")" "resolver with a wildcard prints no run of a planted token"
+check "$(verdict test "$(cat "${scratch}/resolve-glob.out")" = 'config=')" "resolver takes a wildcard literally and outputs only an empty config"
+check "$(verdict no_token_in "${scratch}/resolve-glob.log" "${scratch}/resolve-glob.out" "${scratch}/resolve-glob.sum")" "resolver with a wildcard prints no run of a planted token"
 rc=0
 run_resolve resolve-literal 'missing cfgdir' || rc=$?
-check "$(verdict grep -q -x 'config=cfgdir/.gitleaks.toml' "${scratch}/resolve-literal.out")" "resolver finds a config under a literal extra path"
+check "$(verdict test "${rc}" -eq 0)" "resolver with a literal path exits 0 (exit ${rc})"
+check "$(verdict test "$(cat "${scratch}/resolve-literal.out")" = 'config=cfgdir/.gitleaks.toml')" "resolver outputs only the config under a literal extra path"
+check "$(verdict no_token_in "${scratch}/resolve-literal.log" "${scratch}/resolve-literal.out" "${scratch}/resolve-literal.sum")" "resolver with a literal path prints no run of a planted token"
 # Control: the step's old command line prints the shim's token.
 (cd "${tree}" && env PATH="${scratch}/th-shim:${PATH}" SHIM_RC=183 SHIM_LAX=1 SHIM_TOKENS="${scratch}/tokens.txt" \
   trufflehog --no-update git "file://${tree}" --only-verified --fail) >"${scratch}/th-control.log" 2>&1 || true
