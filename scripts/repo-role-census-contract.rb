@@ -29,6 +29,11 @@
 #       here would surface there too — but this states it directly, at the
 #       granularity a reader can check by eye.
 
+# Read every file as UTF-8. A runner with a C or POSIX locale makes Ruby
+# default to US-ASCII, and a non-ASCII byte in a workflow then raises
+# ArgumentError on the first regex match (TIN-8953).
+Encoding.default_external = Encoding::UTF_8
+
 require "json"
 require "yaml"
 
