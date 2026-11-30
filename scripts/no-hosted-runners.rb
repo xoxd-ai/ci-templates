@@ -30,6 +30,11 @@
 # third-party managed hosted fleet (blacksmith-*, depot-*, …): not GitHub's
 # infrastructure, not GF cache-fronted, and not named by the operator ruling.
 
+# Read every file as UTF-8. A runner with a C or POSIX locale makes Ruby
+# default to US-ASCII, and a non-ASCII byte in a workflow then raises
+# ArgumentError on the first regex match (TIN-8953).
+Encoding.default_external = Encoding::UTF_8
+
 require "optparse"
 require_relative "runner_label_taxonomy"
 

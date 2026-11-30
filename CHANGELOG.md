@@ -5,6 +5,15 @@ Versioning: [SemVer 2.0](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **TIN-8953 pull request CI for this repository.** New
+  `.github/workflows/validate.yml` runs on pull requests and pushes to
+  `main`. It runs `just check` and `scripts/secrets-scan-redact-selftest.sh`
+  in the repository's Nix dev shell on `tinyland-nix`. Pull requests from
+  forks do not run on the self-hosted runners. The workflow has no
+  `workflow_call` trigger, so consumers are unaffected.
+
 ## [5.2.1] — 2026-11-28
 
 ### Changed

@@ -1,0 +1,54 @@
+name: validate
+
+# Pull request CI for this repository's own changes (TIN-8953, operator
+# ruling I-24). It runs the repository's existing checks and adds no new
+# validation logic:
+#
+#   - `just check`, the full local suite (see Justfile), and
+#   - scripts/secrets-scan-redact-selftest.sh, which proves the secrets-scan
+#     composite prints no finding value. `just check` already depends on it.
+#     It also runs as its own step so a change that drops it from `check`
+#     still runs it here.
+#
+# This is not a reusable workflow. It has no `workflow_call` trigger, so no
+# consumer can call it and no consumer's execution changes.
+#
+# Runner: `tinyland-nix`, a shared capability class in
+# scripts/runner_label_taxonomy.rb. GitHub-hosted runners are retired
+# (TIN-3914). The repository is public and the runners are self-hosted, so a
+# pull request from a fork does not run here.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Cancel a superseded run only for pull requests. A push to main runs to
+  # its end, so every main commit gets a complete result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: tinyland-nix
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Nix
+        uses: ./.github/actions/setup-nix
+
+      - name: just check
+        run: nix develop --command just check
+
+      - name: Secrets-scan redaction self-test
+        run: nix develop --command bash scripts/secrets-scan-redact-selftest.sh

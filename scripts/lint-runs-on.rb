@@ -34,6 +34,11 @@
 # Taxonomy authority: GloriousFlywheel/scripts/validate-arc-runner-taxonomy.py,
 # ported in runner_label_taxonomy.rb and pinned by --self-test.
 
+# Read every file as UTF-8. A runner with a C or POSIX locale makes Ruby
+# default to US-ASCII, and a non-ASCII byte in a workflow then raises
+# ArgumentError on the first regex match (TIN-8953).
+Encoding.default_external = Encoding::UTF_8
+
 require "yaml"
 require "json"
 require "optparse"

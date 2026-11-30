@@ -44,6 +44,11 @@
 # result here is consumed immediately by fromJSON, and both forms parse to the
 # same value, so the rendered runs-on is unaffected.
 
+# Read every file as UTF-8. A runner with a C or POSIX locale makes Ruby
+# default to US-ASCII, and a non-ASCII byte in a workflow then raises
+# ArgumentError on the first regex match (TIN-8953).
+Encoding.default_external = Encoding::UTF_8
+
 require "json"
 require "yaml"
 

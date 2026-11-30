@@ -38,6 +38,8 @@
 # prints only verdicts and counts.
 #
 # Needs gitleaks 8.30.1 or later, jq and ruby. No network.
+# Each ruby call passes -E UTF-8, because a runner with a C locale makes Ruby
+# read files as US-ASCII and a non-ASCII byte then raises ArgumentError.
 #
 # Run: bash scripts/secrets-scan-redact-selftest.sh
 # Wired into `just check` via `secrets-scan-redact-selftest`.
@@ -75,7 +77,7 @@ trap 'rm -rf "${scratch}"' EXIT
 
 # The two scan steps' run scripts, exactly as the composite holds them.
 step_script() {
-  ruby -ryaml -e '
+  ruby -E UTF-8 -ryaml -e '
     doc = YAML.load_file(ARGV[0])
     step = doc.dig("runs", "steps").find { |s| s["name"] == ARGV[1] }
     abort "no #{ARGV[1]} step" unless step
@@ -91,7 +93,7 @@ step_script "Resolve gitleaks config" >"${scratch}/resolve-step.sh"
 # fails if any expression is left.
 render() {
   # shellcheck disable=SC2016 # Ruby source with literal Actions expressions
-  ruby -e '
+  ruby -E UTF-8 -e '
     text = STDIN.read
     text = text.gsub("${{ inputs.gitleaks-config }}", ARGV[0])
     text = text.gsub("${{ inputs.extra_paths }}", ARGV[1])
@@ -138,7 +140,7 @@ check "$(verdict test "${justfile_scans}" -gt 0 -a "${justfile_scans}" -eq "${ju
 # scanner's output, since that log may be read by others.
 # shellcheck disable=SC2016 # Ruby source
 check_scans="$(
-  ruby -e '
+  ruby -E UTF-8 -e '
     deps = []
     recipe = nil
     bad = 0

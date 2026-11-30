@@ -25,6 +25,11 @@
 #
 # `--self-test` proves the checker rejects its negative oracles.
 
+# Read every file as UTF-8. A runner with a C or POSIX locale makes Ruby
+# default to US-ASCII, and a non-ASCII byte in a workflow then raises
+# ArgumentError on the first regex match (TIN-8953).
+Encoding.default_external = Encoding::UTF_8
+
 require "open3"
 require "yaml"
 
