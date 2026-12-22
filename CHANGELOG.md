@@ -7,6 +7,12 @@ Versioning: [SemVer 2.0](https://semver.org/).
 
 ### Added
 
+- **TIN-8469.** Version 2 manifests that declare `enrollment.execution` now
+  use the GloriousFlywheel schema from `xoxd-ai/site.scaffold` at `a081c3050`.
+  The validator rejects mixed execution and substrate fields. Version 1 and
+  existing version 2 manifests without that declaration keep their schemas.
+  The provenance check requires a source record for each GF test fixture.
+
 - **TIN-8953 pull request CI for this repository.** New
   `.github/workflows/validate.yml` runs on pull requests and pushes to
   `main`. It runs `just check` and `scripts/secrets-scan-redact-selftest.sh`

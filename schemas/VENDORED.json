@@ -1,7 +1,8 @@
 {
   "_comment": [
-    "Provenance for schemas vendored from tinyland-inc/site.scaffold, which the",
-    "$id of every schema in this directory already names as the authority.",
+    "Provenance for schemas and test fixtures from site.scaffold. Each file",
+    "can name its own source_repository and source_revision together.",
+    "The top-level values are the defaults for the earlier copies.",
     "Recording the source revision and per-file digests is what makes the",
     "vendoring auditable: before this file, ci-templates carried a COPY of the",
     "v1 manifest schema with no lock and no drift gate, and it had silently",
@@ -30,10 +31,8 @@
     "beside it -- an `identical` entry whose upstream_sha256 differs, or a",
     "`drifted` entry with none, is now an error rather than unread metadata.",
     "",
-    "v1 is recorded as DRIFTED on purpose. This change does not silently adopt",
-    "upstream's v1 bytes -- that would change what every consumer is validated",
-    "against, which is a separate decision with its own review. It records the",
-    "divergence so the drift gate can report it instead of nobody noticing.",
+    "A v2 manifest that declares enrollment.execution uses the GF copy.",
+    "The earlier v2 schema remains unchanged for manifests without this field.",
     "",
     "Re-vendoring recipe: copy the source file, recompute sha256 for both the",
     "vendored copy and (for a drifted entry) the upstream one, and update",
@@ -46,6 +45,33 @@
   "source_revision": "0a46c06b3415ba0b9dc4e8ff98173a6087d0ba68",
   "source_revision_note": "Exact signed site.scaffold #163 ActionPlan/v4 schema-3 source commit. This provenance records source identity only; it does not authorize a ci-templates release, site adoption, provider rollout, or runtime proof.",
   "files": [
+    {
+      "vendored": "schemas/tinyland-repo-manifest.v2.gf.schema.json",
+      "source_repository": "xoxd-ai/site.scaffold",
+      "source_revision": "a081c3050444965f42030d9b7069706b3566fb37",
+      "source": "docs/schemas/tinyland-repo-manifest.v2.schema.json",
+      "sha256": "916595e1c64157792ddab8d131d5a29f8b965d4fd12f5a1a5c281c04e5a45062",
+      "upstream_sha256": "916595e1c64157792ddab8d131d5a29f8b965d4fd12f5a1a5c281c04e5a45062",
+      "state": "identical"
+    },
+    {
+      "vendored": "tests/fixtures/repo-manifest-v2-gf.json",
+      "source_repository": "xoxd-ai/site.scaffold",
+      "source_revision": "a081c3050444965f42030d9b7069706b3566fb37",
+      "source": "tests/fixtures/repo-manifest-v2.json",
+      "sha256": "c295dc928075fefba347fcf90a7acf50f0fecc597286261cae784523baff6b68",
+      "upstream_sha256": "c295dc928075fefba347fcf90a7acf50f0fecc597286261cae784523baff6b68",
+      "state": "identical"
+    },
+    {
+      "vendored": "tests/fixtures/repo-manifest-schema-references.json",
+      "source_repository": "xoxd-ai/site.scaffold",
+      "source_revision": "a081c3050444965f42030d9b7069706b3566fb37",
+      "source": "tests/fixtures/repo-manifest-schema-references.json",
+      "sha256": "050f0661fc0c56839d5542da57919f9e7c4983410f16181704ca501901a55bbc",
+      "upstream_sha256": "050f0661fc0c56839d5542da57919f9e7c4983410f16181704ca501901a55bbc",
+      "state": "identical"
+    },
     {
       "vendored": "schemas/tinyland-repo-manifest.v2.schema.json",
       "source": "docs/schemas/tinyland-repo-manifest.v2.schema.json",

@@ -521,25 +521,23 @@ above assumes the first release that ships this lane.
 
 ## Schemas
 
-`schemas/tinyland-repo-manifest.schema.json`,
-`schemas/tinyland-repo-manifest.v2.schema.json`, and `schemas/lanes.schema.json`
-are vendored from `tinyland-inc/site.scaffold/docs/schemas/`. The
-schema-doc repo is the source of truth; this repo vendors at known
-stable paths so composite actions can `jsonschema` against them.
+The manifest and lane schemas come from `site.scaffold`. Composite actions
+validate against local copies. A manifest's `$schema` never selects a file
+to fetch.
 
 ### Manifest `schema_version` routing
 
-`tinyland.repo.json` carries an integer `schema_version`, and each published
-value has its own vendored schema: `1` →
-[`schemas/tinyland-repo-manifest.schema.json`](./schemas/tinyland-repo-manifest.schema.json),
-`2` →
-[`schemas/tinyland-repo-manifest.v2.schema.json`](./schemas/tinyland-repo-manifest.v2.schema.json).
+`tinyland.repo.json` carries an integer `schema_version`. Version 1 uses the
+[v1 schema](./schemas/tinyland-repo-manifest.schema.json). Version 2 uses the
+[earlier v2 schema](./schemas/tinyland-repo-manifest.v2.schema.json) unless
+`enrollment.execution` is present. That field selects the
+[GF v2 schema](./schemas/tinyland-repo-manifest.v2.gf.schema.json), which
+requires `gloriousflywheel` and rejects a simultaneous `substrateMode`.
+A failed validation never retries with another schema.
 
-`SCHEMA_BY_VERSION` in
-[`scripts/manifest-schema-validate.py`](./scripts/manifest-schema-validate.py) is
-the only place that mapping lives. The `repo-manifest-validate` composite passes
-`--schemas-dir schemas` and lets the validator route; it does not name a schema
-file. `validate-ci-templates.py cache-backed-optin-contract` fails if the action
+The `repo-manifest-validate` composite passes `--schemas-dir schemas` to
+[`scripts/manifest-schema-validate.py`](./scripts/manifest-schema-validate.py).
+`validate-ci-templates.py cache-backed-optin-contract` fails if the action
 starts resolving one itself, or if a mapped version has no vendored schema.
 
 The mapping is **total**. A `schema_version` that is absent, denotes no integer,
@@ -618,11 +616,11 @@ cannot import `jsonschema` the harness refuses (exit `2`) rather than printing
 
 ### Vendored schema provenance
 
-`schemas/VENDORED.json` records the source revision and per-file sha256 of
-**every schema in `schemas/`**, and `just vendored-schema-provenance-check`
-asserts the copies still match. Before it, there was no lock and no gate, and
-the v1 copy had silently diverged from its source in **both** directions with
-nothing comparing them.
+`schemas/VENDORED.json` records the source and SHA-256 of each schema and
+the GF test fixtures. Each GF copy names its repository and full revision.
+Earlier entries inherit both from the top level.
+`just vendored-schema-provenance-check` checks the source format and
+compares the copies with their recorded digests offline.
 
 Scope is the whole directory on purpose. The first draft globbed
 `tinyland-repo-manifest*.json` and reported "all 2 vendored schemas match" over

@@ -53,9 +53,13 @@ validator="${here}/manifest-schema-validate.py"
 selector="${here}/manifest-python-select.sh"
 schemas="${root}/schemas"
 fixtures="${root}/tests/fixtures"
+gf="${fixtures}/repo-manifest-v2-gf.json"
+references="${fixtures}/repo-manifest-schema-references.json"
+gf_schema=tinyland-repo-manifest.v2.gf.schema.json
 
 for required in "${validator}" "${selector}" "${schemas}/tinyland-repo-manifest.schema.json" \
   "${schemas}/tinyland-repo-manifest.v2.schema.json" \
+  "${schemas}/${gf_schema}" "${gf}" "${references}" \
   "${fixtures}/repo-manifest-v2.json" "${root}/tinyland.repo.json"; do
   if [[ ! -e ${required} ]]; then
     echo "ERROR: missing ${required}" >&2
@@ -201,6 +205,23 @@ partial="${work}/schemas-without-v2"
 mkdir -p "${partial}"
 cp "${schemas}/tinyland-repo-manifest.schema.json" "${partial}/"
 
+# Keep both fixtures present and remove only one record at a time. The
+# provenance check must name the unpinned fixture in its refusal.
+copy="${work}/provenance"
+mkdir -p "${copy}/scripts" "${copy}/schemas" "${copy}/tests/fixtures"
+cp "${here}/validate-ci-templates.py" "${copy}/scripts/"
+cp "${schemas}"/*.schema.json "${schemas}/VENDORED.json" "${copy}/schemas/"
+cp "${gf}" "${references}" "${copy}/tests/fixtures/"
+validator="${copy}/scripts/validate-ci-templates.py" run_case 0 engine \
+  "the complete schema and GF fixture record passes" -- vendored-schema-provenance
+for fixture in "${gf}" "${references}"; do
+  relative="tests/fixtures/${fixture##*/}"
+  jq --arg path "${relative}" '.files |= map(select(.vendored != $path))' \
+    "${schemas}/VENDORED.json" >"${copy}/schemas/VENDORED.json"
+  validator="${copy}/scripts/validate-ci-templates.py" run_case_saying 1 engine \
+    "::error file=${relative}::" "missing provenance for ${relative}" -- vendored-schema-provenance
+done
+
 # --- routing + validation, against the one engine --------------------------
 
 run_case 0 engine "v1 manifest routes to the v1 schema and validates" -- \
@@ -208,6 +229,46 @@ run_case 0 engine "v1 manifest routes to the v1 schema and validates" -- \
 run_case_saying 0 engine "tinyland-repo-manifest.v2.schema.json" \
   "v2 manifest routes to the V2 schema and validates (the shipped defect)" -- \
   --schemas-dir "${schemas}" "${v2}"
+
+# The two v2 contracts share a version. Neither can substitute for the other.
+run_case_saying 0 engine "${gf_schema}" "v2 execution selects the GF schema" -- \
+  --schemas-dir "${schemas}" "${gf}"
+jq '.enrollment.organizationOverlayRole = "application-owner-overlay" |
+    .enrollment.organizationOverlayComposition = "co-located-application-overlay"' \
+  "${gf}" >"${work}/gf-co-located.json"
+run_case_saying 0 engine "${gf_schema}" "the application owner can also host the execution overlay" -- \
+  --schemas-dir "${schemas}" "${work}/gf-co-located.json"
+run_case 1 engine "the released v2 schema rejects GF execution" -- \
+  "${schemas}/tinyland-repo-manifest.v2.schema.json" "${gf}"
+run_case 1 engine "the GF schema rejects substrate enrollment" -- \
+  "${schemas}/${gf_schema}" "${v2}"
+jq '.schema_version = 2.0' "${gf}" >"${work}/gf-float.json"
+run_case_saying 0 engine "${gf_schema}" "version 2.0 preserves GF routing" -- \
+  --schemas-dir "${schemas}" "${work}/gf-float.json"
+jq '.schema_version = 7' "${gf}" >"${work}/gf-unknown.json"
+run_case_saying 3 engine "schema_version 7" "execution cannot select an unpublished version" -- \
+  --schemas-dir "${schemas}" "${work}/gf-unknown.json"
+jq '.enrollment.substrateMode = "shared-cache-backed"' "${gf}" >"${work}/gf-mixed.json"
+run_case_saying 1 engine "substrateMode" "GF refuses mixed execution and substrate declarations" -- \
+  --schemas-dir "${schemas}" "${work}/gf-mixed.json"
+jq '.enrollment.execution = null' "${gf}" >"${work}/gf-null.json"
+run_case_saying 1 engine "${gf_schema}" "a null execution still selects the GF schema and fails" -- \
+  --schemas-dir "${schemas}" "${work}/gf-null.json"
+for key in flywheel_product_authority cache_rbe_authority; do
+  jq --arg key "${key}" '.authorities[$key] = "tinyland-inc/GloriousFlywheel"' "${gf}" \
+    >"${work}/gf-authority.json"
+  run_case_saying 1 engine "/authorities/${key}" "GF rejects the old ${key}" -- \
+    --schemas-dir "${schemas}" "${work}/gf-authority.json"
+done
+
+# Replay the scaffold's reference cases against the vendored schema, offline.
+jq -er 'to_entries[] | [.key, (if .value then 0 else 1 end)] | @tsv' "${references}" \
+  >"${work}/gf-references.tsv"
+while IFS=$'\t' read -r reference expected; do
+  jq --arg reference "${reference}" '.["$schema"] = $reference' "${gf}" >"${work}/gf-reference.json"
+  run_case_saying "${expected}" engine "${gf_schema}" "GF schema reference ${reference}" -- \
+    --schemas-dir "${schemas}" "${work}/gf-reference.json"
+done <"${work}/gf-references.tsv"
 
 run_case_saying 3 engine "schema_version 7" \
   "unpublished integer version exits 3 naming the value, not routed to v1" -- \
@@ -241,6 +302,9 @@ run_case 1 engine "invalid v2 manifest fails closed (contains assertion only)" -
 run_case_saying 4 engine "was not validated against anything" \
   "a version routed to a schema absent from the checkout exits 4, never 0" -- \
   --schemas-dir "${partial}" "${v2}"
+cp "${schemas}/tinyland-repo-manifest.v2.schema.json" "${partial}/"
+run_case_saying 4 engine "${gf_schema}" "a missing GF schema cannot use the released v2 copy" -- \
+  --schemas-dir "${partial}" "${gf}"
 
 # Explicit-schema form still works and is still load-bearing: it is how a
 # caller proves the two schemas are genuinely different documents.
@@ -267,6 +331,8 @@ run_case_saying 1 engine "is a dependency of" \
 run_case_saying 5 refusal "jsonschema" \
   "a VALID v1 manifest yields no verdict without the engine (was exit 0 via the fallback)" -- \
   --schemas-dir "${schemas}" "${v1}"
+run_case_saying 5 refusal "jsonschema" "GF yields no verdict without the engine" -- \
+  --schemas-dir "${schemas}" "${gf}"
 run_case 5 refusal \
   "an INVALID v1 manifest yields 5 (refusal), not 1 — refusal is not a verdict" -- \
   --schemas-dir "${schemas}" "${work}/invalid-v1.json"

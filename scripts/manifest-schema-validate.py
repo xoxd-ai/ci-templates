@@ -6,17 +6,16 @@ Real `jsonschema`, or no verdict at all.
 Two responsibilities, deliberately in one file
 ----------------------------------------------
 
-**1. Routing.** The estate publishes two manifest schemas — `schema_version` 1
+**1. Routing.** The estate publishes two manifest versions — `schema_version` 1
 and 2 — and the composite action used to hardcode the v1 path. A consumer that
 had migrated to v2 was therefore validated against v1 and failed with a list of
 `Additional properties are not allowed` plus `at /schema_version: 1 was
 expected`: a diagnostic that blames the manifest for declaring the version it
 actually declares, when the real fact is that the gate had no branch for it.
-`SCHEMA_BY_VERSION` below is the whole mapping and it is **total** — an absent,
-mistyped, or unpublished `schema_version` exits 3 naming the value it saw, and
-is never silently routed to v1. (This mirrors the routing site.scaffold added in
-`scripts/validate_repo_manifest.py`; the idiom is deliberately the same on both
-sides so a reader of one recognises the other.)
+A missing, mistyped or unpublished `schema_version` exits 3. A version 2
+manifest with `enrollment.execution` selects the GF schema. That schema
+validates the value and rejects the old substrate fields. The router never
+tries another schema after a failed validation.
 
 **2. One engine.** This file used to carry a second, dependency-free validator
 that implemented a *subset* of JSON Schema 2020-12 and was used whenever the
@@ -64,8 +63,8 @@ Usage:
   manifest-schema-validate.py <schema.json> <manifest.json>
   manifest-schema-validate.py --schemas-dir <dir> <manifest.json>
 
-The second form routes by the manifest's own `schema_version`; it is what the
-composite action calls. The first form validates against exactly the schema
+The composite action uses the second form to select by `schema_version` and
+v2 enrollment. The first form validates against exactly the schema
 named, and is how a caller pins one on purpose (the selftest uses it to prove a
 v2 manifest really is rejected by the v1 schema).
 
@@ -101,12 +100,16 @@ EXIT_UNSUPPORTED_VERSION = 3
 EXIT_MISSING_SCHEMA = 4
 EXIT_NO_ENGINE = 5
 
-#: The total published mapping, relative to the vendored `schemas/` directory.
-#: A version absent from this dict has no schema here, and saying so is the
-#: point — never fall back to v1.
+#: Default schemas by published version, relative to the vendored directory.
 SCHEMA_BY_VERSION: dict[int, str] = {
     1: "tinyland-repo-manifest.schema.json",
     2: "tinyland-repo-manifest.v2.schema.json",
+}
+
+# Both v2 schemas accept the same relative references. Select by the presence
+# of execution so an invalid value cannot pick the earlier schema.
+EXECUTION_SCHEMA_BY_VERSION: dict[int, str] = {
+    2: "tinyland-repo-manifest.v2.gf.schema.json",
 }
 
 #: Dialects seen live in the estate that satisfy no published schema. Named in
@@ -180,7 +183,7 @@ def _as_schema_version(value: object) -> int | None:
 
 
 def resolve_schema_name(document: object) -> str:
-    """Return the vendored schema filename for `document`'s `schema_version`.
+    """Select the vendored schema for the declared version and v2 enrollment.
 
     Raises `UnsupportedSchemaVersion` — never silently defaults to v1 — when the
     document declares no version, one of a non-integer type, or an integer no
@@ -211,6 +214,13 @@ def resolve_schema_name(document: object) -> str:
             f"live non-conforming dialects include {' and '.join(KNOWN_UNSUPPORTED_DIALECTS)}."
         )
 
+    enrollment = document.get("enrollment")
+    if (
+        version in EXECUTION_SCHEMA_BY_VERSION
+        and isinstance(enrollment, dict)
+        and "execution" in enrollment
+    ):
+        return EXECUTION_SCHEMA_BY_VERSION[version]
     try:
         return SCHEMA_BY_VERSION[version]
     except KeyError:

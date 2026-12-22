@@ -1,0 +1,10 @@
+{
+	"./docs/schemas/tinyland-repo-manifest.v2.schema.json": true,
+	"../../docs/schemas/tinyland-repo-manifest.v2.schema.json": true,
+	"https://raw.githubusercontent.com/xoxd-ai/site.scaffold/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/docs/schemas/tinyland-repo-manifest.v2.schema.json": true,
+	"https://raw.githubusercontent.com/tinyland-inc/site.scaffold/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/docs/schemas/tinyland-repo-manifest.v2.schema.json": true,
+	"https://raw.githubusercontent.com/other-owner/site.scaffold/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/docs/schemas/tinyland-repo-manifest.v2.schema.json": false,
+	"https://raw.githubusercontent.com/xoxd-ai/site.scaffold/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/docs/schemas/tinyland-repo-manifest.v2.schema.json": false,
+	"https://raw.githubusercontent.com/xoxd-ai/site.scaffold/main/docs/schemas/tinyland-repo-manifest.v2.schema.json": false,
+	"https://raw.githubusercontent.com/xoxd-ai/other-repo/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/docs/schemas/tinyland-repo-manifest.v2.schema.json": false
+}
